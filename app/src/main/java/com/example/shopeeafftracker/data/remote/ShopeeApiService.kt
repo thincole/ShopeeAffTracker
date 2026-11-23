@@ -118,7 +118,7 @@ class ShopeeApiService {
 
                 val root = JsonParser.parseString(jsonStr).asJsonObject
                 if (!root.has("code") || root.get("code").asInt != 0 || !root.has("data")) {
-                    // Cookie error / Code 30002
+                    // Code != 0 (e.g. Code 30002 "cookie incorrect") -> Genuine Die Cookie!
                     return AccountCommissionDetail(
                         accountId = account.id,
                         accountName = account.name,
@@ -142,20 +142,39 @@ class ShopeeApiService {
 
                 for (elem in list) {
                     val item = elem.asJsonObject
-                    val purchaseTime = item.get("purchase_time")?.asLong ?: 0L
                     val checkoutStatus = item.get("checkout_status")?.asString ?: ""
 
-                    if (purchaseTime in startSec..endSec && checkoutStatus != "Invalid") {
+                    if (checkoutStatus != "Invalid") {
                         filteredOrders++
 
-                        // Support MCN accounts, Brand bonus commission & Personal commission
-                        val comm = item.get("estimated_total_commission_with_mcn")?.asLong
-                            ?: item.get("total_brand_commission")?.asLong
-                            ?: item.get("affiliate_net_commission")?.asString?.toLongOrNull()
-                            ?: item.get("estimated_total_commission")?.asLong
-                            ?: 0L
+                        // 1. Try top-level commission fields (MCN, Brand Bonus, Net, Estimated)
+                        val mcnComm = item.get("estimated_total_commission_with_mcn")?.asLong ?: 0L
+                        val brandComm = item.get("total_brand_commission")?.asLong ?: 0L
+                        val netComm = item.get("affiliate_net_commission")?.asString?.toLongOrNull() ?: 0L
+                        val estComm = item.get("estimated_total_commission")?.asLong ?: 0L
 
-                        filteredNetCommRaw += comm
+                        var itemComm = maxOf(mcnComm, brandComm, netComm, estComm)
+
+                        // 2. Fallback: If top-level commission is 0, sum item-level commissions
+                        if (itemComm == 0L && item.has("orders") && item.get("orders").isJsonArray) {
+                            val ordersArr = item.getAsJsonArray("orders")
+                            for (ordElem in ordersArr) {
+                                val ordObj = ordElem.asJsonObject
+                                if (ordObj.has("items") && ordObj.get("items").isJsonArray) {
+                                    val itemsArr = ordObj.getAsJsonArray("items")
+                                    for (itElem in itemsArr) {
+                                        val itObj = itElem.asJsonObject
+                                        val brandCapped = itObj.get("capped_brand_commission")?.asLong ?: 0L
+                                        val itemC = itObj.get("item_commission")?.asLong ?: 0L
+                                        val shopeeC = itObj.get("shopee_commission")?.asLong ?: 0L
+                                        val sellerC = itObj.get("seller_commission")?.asLong ?: 0L
+                                        itemComm += maxOf(brandCapped, itemC + shopeeC + sellerC)
+                                    }
+                                }
+                            }
+                        }
+
+                        filteredNetCommRaw += itemComm
                     }
                 }
 
@@ -164,13 +183,6 @@ class ShopeeApiService {
 
             // Shopee currency unit scaling: raw units / 100000 = currency units
             val finalAmountVnd = if (filteredNetCommRaw > 0) filteredNetCommRaw / 100000L else 0L
-
-            // Warn "Die Cookie" if both clicks and conversions are 0
-            val statusText = if (totalCount == 0 && filteredOrders == 0) {
-                "Die Cookie"
-            } else {
-                "Thành công"
-            }
 
             AccountCommissionDetail(
                 accountId = account.id,
@@ -181,7 +193,7 @@ class ShopeeApiService {
                 reconciledPayment = 0L,
                 clickCount = if (totalCount > 0) totalCount else filteredOrders,
                 orderCount = filteredOrders,
-                status = statusText
+                status = "Thành công"
             )
         } catch (e: Exception) {
             null

@@ -23,20 +23,22 @@ import kotlinx.coroutines.withContext
 import java.io.InputStream
 import java.io.OutputStream
 import java.text.SimpleDateFormat
-import java.util.Date
+import java.util.Calendar
 import java.util.Locale
 import java.util.TimeZone
 
-private fun getTodayDateStr(): String {
+private fun getYesterdayDateStr(): String {
     val format = SimpleDateFormat("dd-MM-yyyy", Locale.getDefault())
     format.timeZone = TimeZone.getTimeZone("Asia/Ho_Chi_Minh")
-    return format.format(Date())
+    val cal = Calendar.getInstance(TimeZone.getTimeZone("Asia/Ho_Chi_Minh"))
+    cal.add(Calendar.DAY_OF_YEAR, -1) // Yesterday's Date
+    return format.format(cal.time)
 }
 
 data class MainUiState(
     val isAppActivated: Boolean = false,
     val isAmountVisible: Boolean = true,
-    val selectedReportDate: String = getTodayDateStr(),
+    val selectedReportDate: String = getYesterdayDateStr(),
     val reportMode: ReportMode = ReportMode.HOA_HONG,
     val selectedMarketFilter: ShopeeRegion = ShopeeRegion.VN,
     val summaryReport: SummaryCommissionReport? = null,
