@@ -142,38 +142,20 @@ class ShopeeApiService {
 
                 for (elem in list) {
                     val item = elem.asJsonObject
+                    val purchaseTime = item.get("purchase_time")?.asLong ?: 0L
                     val checkoutStatus = item.get("checkout_status")?.asString ?: ""
 
-                    if (checkoutStatus != "Invalid") {
+                    // Filter conversion items by purchase_time within selected date range [startSec..endSec]
+                    if (purchaseTime in startSec..endSec && checkoutStatus != "Invalid") {
                         filteredOrders++
 
-                        // 1. Try top-level commission fields (MCN, Brand Bonus, Net, Estimated)
+                        // Extract Affiliate Net Commission (Normal Accounts & MCN Accounts)
                         val mcnComm = item.get("estimated_total_commission_with_mcn")?.asLong ?: 0L
                         val brandComm = item.get("total_brand_commission")?.asLong ?: 0L
                         val netComm = item.get("affiliate_net_commission")?.asString?.toLongOrNull() ?: 0L
                         val estComm = item.get("estimated_total_commission")?.asLong ?: 0L
 
-                        var itemComm = maxOf(mcnComm, brandComm, netComm, estComm)
-
-                        // 2. Fallback: If top-level commission is 0, sum item-level commissions
-                        if (itemComm == 0L && item.has("orders") && item.get("orders").isJsonArray) {
-                            val ordersArr = item.getAsJsonArray("orders")
-                            for (ordElem in ordersArr) {
-                                val ordObj = ordElem.asJsonObject
-                                if (ordObj.has("items") && ordObj.get("items").isJsonArray) {
-                                    val itemsArr = ordObj.getAsJsonArray("items")
-                                    for (itElem in itemsArr) {
-                                        val itObj = itElem.asJsonObject
-                                        val brandCapped = itObj.get("capped_brand_commission")?.asLong ?: 0L
-                                        val itemC = itObj.get("item_commission")?.asLong ?: 0L
-                                        val shopeeC = itObj.get("shopee_commission")?.asLong ?: 0L
-                                        val sellerC = itObj.get("seller_commission")?.asLong ?: 0L
-                                        itemComm += maxOf(brandCapped, itemC + shopeeC + sellerC)
-                                    }
-                                }
-                            }
-                        }
-
+                        val itemComm = maxOf(mcnComm, brandComm, netComm, estComm)
                         filteredNetCommRaw += itemComm
                     }
                 }
