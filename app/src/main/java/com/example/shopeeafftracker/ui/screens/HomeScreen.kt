@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -59,7 +58,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.shopeeafftracker.data.model.AccountCommissionDetail
-import com.example.shopeeafftracker.data.model.ReportMode
 import com.example.shopeeafftracker.data.model.ShopeeAccount
 import com.example.shopeeafftracker.data.model.ShopeeRegion
 import com.example.shopeeafftracker.ui.theme.CardBackgroundLightYellow
@@ -129,6 +127,19 @@ fun HomeScreen(viewModel: MainViewModel) {
         UpdateDialog(
             updateInfo = uiState.updateInfo!!,
             onDismiss = { viewModel.dismissUpdateDialog() }
+        )
+    }
+
+    if (uiState.selectedAccountForHistory != null) {
+        AccountHistoryDialog(
+            account = uiState.selectedAccountForHistory!!,
+            selectedMonthIndex = uiState.selectedHistoryMonthIndex,
+            monthLabels = uiState.historyMonthLabels,
+            stats = uiState.historyStats,
+            isLoading = uiState.isHistoryLoading,
+            onDismiss = { viewModel.dismissAccountHistoryDialog() },
+            onSelectMonth = { index -> viewModel.setHistoryMonthIndex(index) },
+            onEditAccount = { viewModel.editAccount(uiState.selectedAccountForHistory!!) }
         )
     }
 
@@ -209,14 +220,6 @@ fun HomeScreen(viewModel: MainViewModel) {
                 )
             }
 
-            // Mode Selector ("Hoa Hồng" vs "Chuyển Đổi")
-            item {
-                ReportModeSelector(
-                    currentMode = uiState.reportMode,
-                    onModeSelected = { mode -> viewModel.setReportMode(mode) }
-                )
-            }
-
             // Date Selection Card ("Kỳ: ...")
             item {
                 DateSelectorCard(
@@ -233,7 +236,6 @@ fun HomeScreen(viewModel: MainViewModel) {
                     totalAccounts = uiState.summaryReport?.totalAccounts ?: uiState.filteredAccounts.size,
                     lastUpdatedTime = uiState.summaryReport?.lastUpdatedTime ?: "",
                     isAmountVisible = uiState.isAmountVisible,
-                    reportMode = uiState.reportMode,
                     selectedFilter = uiState.selectedMarketFilter
                 )
             }
@@ -374,7 +376,7 @@ fun HomeScreen(viewModel: MainViewModel) {
                     account = account,
                     detail = detailsMap[account.id],
                     isAmountVisible = uiState.isAmountVisible,
-                    reportMode = uiState.reportMode,
+                    onAccountClick = { viewModel.openAccountHistoryDialog(account) },
                     onEdit = { viewModel.editAccount(account) },
                     onDelete = { viewModel.deleteAccount(account.id) }
                 )
@@ -472,59 +474,6 @@ private fun MarketFilterBar(
 }
 
 @Composable
-private fun ReportModeSelector(
-    currentMode: ReportMode,
-    onModeSelected: (ReportMode) -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(48.dp)
-            .clip(RoundedCornerShape(24.dp))
-            .background(Color(0xFFE8E8EC))
-            .padding(4.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        val isHoaHong = currentMode == ReportMode.HOA_HONG
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxHeight()
-                .clip(RoundedCornerShape(20.dp))
-                .background(if (isHoaHong) ShopeeOrange else Color.Transparent)
-                .clickable { onModeSelected(ReportMode.HOA_HONG) },
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = "Hoa Hồng",
-                fontWeight = FontWeight.Bold,
-                fontSize = 15.sp,
-                color = if (isHoaHong) Color.White else TextSecondaryGray
-            )
-        }
-
-        val isConversion = currentMode == ReportMode.CONVERSION
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxHeight()
-                .clip(RoundedCornerShape(20.dp))
-                .background(if (isConversion) ShopeeOrange else Color.Transparent)
-                .clickable { onModeSelected(ReportMode.CONVERSION) },
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = "Chuyển Đổi",
-                fontWeight = FontWeight.Bold,
-                fontSize = 15.sp,
-                color = if (isConversion) Color.White else TextSecondaryGray
-            )
-        }
-    }
-}
-
-@Composable
 private fun DateSelectorCard(
     reportDate: String,
     onChangeDate: () -> Unit
@@ -582,7 +531,6 @@ private fun TotalCommissionCard(
     totalAccounts: Int,
     lastUpdatedTime: String,
     isAmountVisible: Boolean,
-    reportMode: ReportMode,
     selectedFilter: ShopeeRegion
 ) {
     val formatter = DecimalFormat("#,###")
@@ -601,7 +549,7 @@ private fun TotalCommissionCard(
                 .padding(20.dp)
         ) {
             Text(
-                text = if (reportMode == ReportMode.HOA_HONG) "TỔNG HOA HỒNG" else "TỔNG HOA HỒNG CHUYỂN ĐỔI",
+                text = "TỔNG HOA HỒNG CHUYỂN ĐỔI",
                 fontWeight = FontWeight.Bold,
                 fontSize = 14.sp,
                 color = Color.White.copy(alpha = 0.9f)
@@ -645,7 +593,7 @@ private fun AccountItemCard(
     account: ShopeeAccount,
     detail: AccountCommissionDetail?,
     isAmountVisible: Boolean,
-    reportMode: ReportMode,
+    onAccountClick: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -655,7 +603,7 @@ private fun AccountItemCard(
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onEdit() },
+            .clickable { onAccountClick() },
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = Color.White),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
@@ -697,9 +645,8 @@ private fun AccountItemCard(
                     "•••••••• $currency"
                 }
 
-                val label = if (reportMode == ReportMode.HOA_HONG) "Hoa hồng:" else "Hoa hồng chuyển đổi:"
                 Text(
-                    text = "$label $displayAmount",
+                    text = "Hoa hồng chuyển đổi: $displayAmount",
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 15.sp,
                     color = ShopeeOrange
@@ -708,9 +655,8 @@ private fun AccountItemCard(
                 Spacer(modifier = Modifier.height(2.dp))
                 val clicks = detail?.clickCount ?: 0
                 val orders = detail?.orderCount ?: 0
-                val orderLabel = if (reportMode == ReportMode.HOA_HONG) "Đơn hàng" else "Đơn chuyển đổi"
                 Text(
-                    text = "Lượt click: $clicks | $orderLabel: $orders",
+                    text = "Lượt click: $clicks | Đơn chuyển đổi: $orders",
                     fontSize = 13.sp,
                     color = TextSecondaryGray
                 )

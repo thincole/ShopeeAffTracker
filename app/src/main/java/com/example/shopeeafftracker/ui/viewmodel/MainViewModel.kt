@@ -35,11 +35,20 @@ private fun getYesterdayDateStr(): String {
     return format.format(cal.time)
 }
 
+data class AccountMonthlyStats(
+    val monthLabel: String,
+    val dateRangeStr: String,
+    val totalCommission: Long,
+    val totalOrders: Int,
+    val totalClicks: Int,
+    val currencySymbol: String
+)
+
 data class MainUiState(
     val isAppActivated: Boolean = false,
     val isAmountVisible: Boolean = true,
     val selectedReportDate: String = getYesterdayDateStr(),
-    val reportMode: ReportMode = ReportMode.HOA_HONG,
+    val reportMode: ReportMode = ReportMode.CONVERSION,
     val selectedMarketFilter: ShopeeRegion = ShopeeRegion.VN,
     val summaryReport: SummaryCommissionReport? = null,
     val accounts: List<ShopeeAccount> = emptyList(),
@@ -52,6 +61,11 @@ data class MainUiState(
     val editingAccount: ShopeeAccount? = null,
     val showDatePickerDialog: Boolean = false,
     val updateInfo: AppUpdateInfo? = null,
+    val selectedAccountForHistory: ShopeeAccount? = null,
+    val selectedHistoryMonthIndex: Int = 0,
+    val historyMonthLabels: List<String> = emptyList(),
+    val historyStats: AccountMonthlyStats? = null,
+    val isHistoryLoading: Boolean = false,
     val errorMessage: String? = null
 )
 
@@ -154,6 +168,94 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setSelectedDate(date: String) {
         _uiState.update { it.copy(selectedReportDate = date, showDatePickerDialog = false) }
         refreshData()
+    }
+
+    fun openAccountHistoryDialog(account: ShopeeAccount) {
+        val cal = Calendar.getInstance(TimeZone.getTimeZone("Asia/Ho_Chi_Minh"))
+        val formatLabel = SimpleDateFormat("MM/yyyy", Locale.getDefault())
+
+        val labels = mutableListOf<String>()
+        labels.add("Tháng Này")
+
+        val cal1 = cal.clone() as Calendar
+        cal1.add(Calendar.MONTH, -1)
+        labels.add("Tháng ${formatLabel.format(cal1.time)}")
+
+        val cal2 = cal.clone() as Calendar
+        cal2.add(Calendar.MONTH, -2)
+        labels.add("Tháng ${formatLabel.format(cal2.time)}")
+
+        _uiState.update {
+            it.copy(
+                selectedAccountForHistory = account,
+                selectedHistoryMonthIndex = 0,
+                historyMonthLabels = labels,
+                historyStats = null,
+                isHistoryLoading = true
+            )
+        }
+        fetchHistoryForAccount(account, 0)
+    }
+
+    fun setHistoryMonthIndex(index: Int) {
+        val account = _uiState.value.selectedAccountForHistory ?: return
+        _uiState.update {
+            it.copy(
+                selectedHistoryMonthIndex = index,
+                isHistoryLoading = true,
+                historyStats = null
+            )
+        }
+        fetchHistoryForAccount(account, index)
+    }
+
+    private fun fetchHistoryForAccount(account: ShopeeAccount, monthIndex: Int) {
+        viewModelScope.launch {
+            val cal = Calendar.getInstance(TimeZone.getTimeZone("Asia/Ho_Chi_Minh"))
+            cal.add(Calendar.MONTH, -monthIndex)
+
+            val monthLabel = SimpleDateFormat("MM/yyyy", Locale.getDefault()).format(cal.time)
+
+            cal.set(Calendar.DAY_OF_MONTH, 1)
+            val startDay = SimpleDateFormat("dd-MM-yyyy", Locale.getDefault()).format(cal.time)
+
+            cal.set(Calendar.DAY_OF_MONTH, cal.getActualMaximum(Calendar.DAY_OF_MONTH))
+            val endDay = SimpleDateFormat("dd-MM-yyyy", Locale.getDefault()).format(cal.time)
+
+            val rangeStr = "$startDay ~ $endDay"
+
+            val detail = repository.getSummaryReport(
+                reportDate = rangeStr,
+                mode = ReportMode.CONVERSION,
+                marketFilter = account.region
+            ).accountDetails.find { it.accountId == account.id }
+
+            val stats = AccountMonthlyStats(
+                monthLabel = monthLabel,
+                dateRangeStr = rangeStr,
+                totalCommission = detail?.totalCommission ?: 0L,
+                totalOrders = detail?.orderCount ?: 0,
+                totalClicks = detail?.clickCount ?: 0,
+                currencySymbol = account.region.currencySymbol
+            )
+
+            _uiState.update {
+                it.copy(
+                    historyStats = stats,
+                    isHistoryLoading = false
+                )
+            }
+        }
+    }
+
+    fun dismissAccountHistoryDialog() {
+        _uiState.update {
+            it.copy(
+                selectedAccountForHistory = null,
+                historyStats = null,
+                isHistoryLoading = false
+            )
+        }
     }
 
     fun showAddAccountDialog(show: Boolean) {
