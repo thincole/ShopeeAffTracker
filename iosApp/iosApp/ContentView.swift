@@ -226,6 +226,10 @@ struct ContentView: View {
 
     // MARK: - Sections
 
+    private var appVersion: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.3"
+    }
+
     private var headerSection: some View {
         HStack(alignment: .center) {
             VStack(alignment: .leading, spacing: 2) {
@@ -233,7 +237,7 @@ struct ContentView: View {
                     .font(.system(size: 26, weight: .bold))
                     .foregroundColor(AppTheme.textPrimaryDark)
 
-                Text("Tác giả: Thinaptm ▪ Version 1.0.2 ▪ Đa Thị Trường")
+                Text("Tác giả: Thinaptm ▪ Version \(appVersion) ▪ Đa Thị Trường")
                     .font(.system(size: 13, weight: .medium))
                     .foregroundColor(AppTheme.textSecondaryGray)
             }

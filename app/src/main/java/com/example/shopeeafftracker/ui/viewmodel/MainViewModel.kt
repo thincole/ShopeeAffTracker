@@ -93,7 +93,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun checkForAppUpdates() {
         viewModelScope.launch {
-            val result = UpdateManager.checkForUpdates()
+            val result = UpdateManager.checkForUpdates(getApplication())
             result.onSuccess { info ->
                 if (info != null) {
                     _uiState.update { it.copy(updateInfo = info) }

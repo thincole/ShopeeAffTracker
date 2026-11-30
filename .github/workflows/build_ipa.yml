@@ -9,8 +9,28 @@ permissions:
   contents: write
 
 jobs:
+  version:
+    name: Compute Build Version
+    runs-on: ubuntu-latest
+    outputs:
+      version_code: ${{ steps.ver.outputs.version_code }}
+      version_name: ${{ steps.ver.outputs.version_name }}
+      tag: ${{ steps.ver.outputs.tag }}
+    steps:
+      - name: Compute auto-increment version
+        id: ver
+        run: |
+          RUN_NUM=${{ github.run_number }}
+          VER_CODE=$(( RUN_NUM > 23 ? RUN_NUM - 21 : 3 ))
+          VER_NAME="1.0.${VER_CODE}"
+          echo "version_code=${VER_CODE}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VER_NAME}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${VER_NAME}" >> "$GITHUB_OUTPUT"
+          echo "Computed version: ${VER_NAME} (code ${VER_CODE}, run #${RUN_NUM})"
+
   build-android:
     name: Build Android APK
+    needs: version
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -25,17 +45,22 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Build Android APK
-        run: ./gradlew assembleDebug
+      - name: Build Android APK (v${{ needs.version.outputs.version_name }})
+        run: |
+          ./gradlew assembleDebug \
+            -PappVersionCode=${{ needs.version.outputs.version_code }} \
+            -PappVersionName=${{ needs.version.outputs.version_name }}
+          cp app/build/outputs/apk/debug/app-debug.apk "ShopeeCD-v${{ needs.version.outputs.version_name }}.apk"
 
       - name: Upload Android APK
         uses: actions/upload-artifact@v4
         with:
-          name: ShopeeCD01.02-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: ShopeeCD-v${{ needs.version.outputs.version_name }}-APK
+          path: ShopeeCD-v${{ needs.version.outputs.version_name }}.apk
 
   build-ios:
     name: Build Native iOS App & IPA
+    needs: version
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -45,10 +70,14 @@ jobs:
         with:
           xcode-version: latest-stable
 
-      - name: Clean & Build Native iOS App (Unsigned)
+      - name: Clean & Build Native iOS App (v${{ needs.version.outputs.version_name }})
         run: |
           set -euo pipefail
-          rm -rf build_derived build_ipa ShopeeCD01.02.ipa xcodebuild.log
+          VER_CODE="${{ needs.version.outputs.version_code }}"
+          VER_NAME="${{ needs.version.outputs.version_name }}"
+          IPA_FILE="ShopeeCD-v${VER_NAME}.ipa"
+
+          rm -rf build_derived build_ipa "$IPA_FILE" xcodebuild.log
           xcodebuild -version
 
           xcodebuild \
@@ -58,6 +87,8 @@ jobs:
             -sdk iphoneos \
             -configuration Release \
             -derivedDataPath build_derived \
+            MARKETING_VERSION="$VER_NAME" \
+            CURRENT_PROJECT_VERSION="$VER_CODE" \
             SWIFT_STRICT_CONCURRENCY=minimal \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
@@ -71,27 +102,14 @@ jobs:
           mkdir -p build_ipa/Payload
           cp -R "$APP_PATH" build_ipa/Payload/
 
-          (cd build_ipa && zip -ry ../ShopeeCD01.02.ipa Payload)
-          ls -lh ShopeeCD01.02.ipa
+          (cd build_ipa && zip -ry "../$IPA_FILE" Payload)
+          ls -lh "$IPA_FILE"
 
       - name: Upload iOS IPA
         uses: actions/upload-artifact@v4
         with:
-          name: ShopeeCD01.02-IPA
-          path: ShopeeCD01.02.ipa
-
-      - name: Publish iOS IPA to GitHub Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          if gh release view v1.0.2-ios >/dev/null 2>&1; then
-            gh release upload v1.0.2-ios ShopeeCD01.02.ipa --clobber
-          else
-            gh release create v1.0.2-ios ShopeeCD01.02.ipa \
-              --title "Shopee Chuyển Đổi v1.0.2 (iOS Native IPA)" \
-              --notes "Native SwiftUI iOS build (unsigned IPA for Sideloadly / SideStore)."
-          fi
-          gh release delete debug-ios-log --yes --cleanup-tag >/dev/null 2>&1 || true
+          name: ShopeeCD-v${{ needs.version.outputs.version_name }}-IPA
+          path: ShopeeCD-v${{ needs.version.outputs.version_name }}.ipa
 
       - name: Publish Xcode error log on failure
         if: failure()
@@ -106,3 +124,41 @@ jobs:
               gh release create debug-ios-log xcodebuild-tail.log --prerelease --title "Debug iOS Log" --notes "Temporary build failure log"
             fi
           fi
+
+  publish-release:
+    name: Publish GitHub Release (${{ needs.version.outputs.tag }})
+    needs: [version, build-android, build-ios]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download Android APK
+        uses: actions/download-artifact@v4
+        with:
+          name: ShopeeCD-v${{ needs.version.outputs.version_name }}-APK
+          path: release-assets
+
+      - name: Download iOS IPA
+        uses: actions/download-artifact@v4
+        with:
+          name: ShopeeCD-v${{ needs.version.outputs.version_name }}-IPA
+          path: release-assets
+
+      - name: Publish Release with APK & IPA
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ needs.version.outputs.tag }}"
+          VER="${{ needs.version.outputs.version_name }}"
+          CODE="${{ needs.version.outputs.version_code }}"
+          APK="release-assets/ShopeeCD-v${VER}.apk"
+          IPA="release-assets/ShopeeCD-v${VER}.ipa"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK" "$IPA" --clobber
+          else
+            gh release create "$TAG" "$APK" "$IPA" \
+              --title "Shopee Chuyển Đổi ${TAG} (Android APK + iOS IPA)" \
+              --notes "Auto-built release ${TAG} (build ${CODE}) — Android APK & unsigned native iOS IPA."
+          fi
+          gh release delete debug-ios-log --yes --cleanup-tag >/dev/null 2>&1 || true

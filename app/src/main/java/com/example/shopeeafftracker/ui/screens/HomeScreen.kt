@@ -57,6 +57,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.shopeeafftracker.data.local.UpdateManager
 import com.example.shopeeafftracker.data.model.AccountCommissionDetail
 import com.example.shopeeafftracker.data.model.ShopeeAccount
 import com.example.shopeeafftracker.data.model.ShopeeRegion
@@ -206,7 +207,9 @@ fun HomeScreen(viewModel: MainViewModel) {
         ) {
             // Header Section
             item {
+                val appVersion = remember(context) { UpdateManager.getCurrentVersionName(context) }
                 HeaderSection(
+                    appVersion = appVersion,
                     isAmountVisible = uiState.isAmountVisible,
                     onToggleVisibility = { viewModel.toggleAmountVisibility() }
                 )
@@ -391,6 +394,7 @@ fun HomeScreen(viewModel: MainViewModel) {
 
 @Composable
 private fun HeaderSection(
+    appVersion: String,
     isAmountVisible: Boolean,
     onToggleVisibility: () -> Unit
 ) {
@@ -408,7 +412,7 @@ private fun HeaderSection(
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
-                text = "Tác giả: Thinaptm ▪ Version 1.0.2 ▪ Đa Thị Trường",
+                text = "Tác giả: Thinaptm ▪ Version $appVersion ▪ Đa Thị Trường",
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
                 color = TextSecondaryGray

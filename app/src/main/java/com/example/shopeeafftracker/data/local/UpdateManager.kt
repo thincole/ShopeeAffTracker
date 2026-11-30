@@ -24,15 +24,30 @@ object UpdateManager {
     private const val UPDATE_JSON_URL =
         "https://raw.githubusercontent.com/thincole/ShopeeAffTracker/main/version.json"
 
-    private const val CURRENT_VERSION_CODE = 2 // Current App VersionCode
-
     private val client = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(10, TimeUnit.SECONDS)
         .build()
 
-    suspend fun checkForUpdates(): Result<AppUpdateInfo?> = withContext(Dispatchers.IO) {
+    fun getCurrentVersionCode(context: Context): Long {
+        return try {
+            context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode
+        } catch (e: Exception) {
+            2L
+        }
+    }
+
+    fun getCurrentVersionName(context: Context): String {
+        return try {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.0.3"
+        } catch (e: Exception) {
+            "1.0.3"
+        }
+    }
+
+    suspend fun checkForUpdates(context: Context): Result<AppUpdateInfo?> = withContext(Dispatchers.IO) {
         try {
+            val currentVersionCode = getCurrentVersionCode(context)
             val request = Request.Builder()
                 .url(UPDATE_JSON_URL)
                 .addHeader("User-Agent", "Mozilla/5.0")
@@ -52,7 +67,7 @@ object UpdateManager {
             val releaseNotes = if (root.has("releaseNotes")) root.get("releaseNotes").asString else ""
             val apkUrl = if (root.has("apkUrl")) root.get("apkUrl").asString else ""
 
-            if (remoteCode > CURRENT_VERSION_CODE && apkUrl.isNotBlank()) {
+            if (remoteCode.toLong() > currentVersionCode && apkUrl.isNotBlank()) {
                 val updateInfo = AppUpdateInfo(
                     versionCode = remoteCode,
                     versionName = remoteName,

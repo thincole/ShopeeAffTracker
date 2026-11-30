@@ -13,8 +13,8 @@ android {
         applicationId = "com.thincole.shopeeaffconversion"
         minSdk = 28
         targetSdk = 37
-        versionCode = 2
-        versionName = "1.0.2"
+        versionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 3
+        versionName = (project.findProperty("appVersionName") as String?) ?: "1.0.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
