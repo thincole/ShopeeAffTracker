@@ -7,7 +7,7 @@ final class MainViewModel: ObservableObject {
     @Published var isAmountVisible: Bool = true
     @Published var selectedReportDate: String = AppFormatters.yesterdayDateString()
     @Published var reportMode: ReportMode = .CONVERSION
-    @Published var selectedMarketFilter: ShopeeRegion = .VN
+    @Published var selectedMarketFilter: ShopeeRegion = .vn
     @Published var summaryReport: SummaryCommissionReport? = nil
     @Published var accounts: [ShopeeAccount] = []
     @Published var filteredAccounts: [ShopeeAccount] = []
@@ -16,7 +16,7 @@ final class MainViewModel: ObservableObject {
     @Published var showAddAccountSheet: Bool = false
     @Published var showImportTxtSheet: Bool = false
     @Published var showShopeeLoginSheet: Bool = false
-    @Published var loginRegion: ShopeeRegion = .VN
+    @Published var loginRegion: ShopeeRegion = .vn
     @Published var editingAccount: ShopeeAccount? = nil
     @Published var showDatePickerSheet: Bool = false
 
@@ -26,7 +26,7 @@ final class MainViewModel: ObservableObject {
     @Published var historyStats: AccountMonthlyStats? = nil
     @Published var isHistoryLoading: Bool = false
 
-    @Published var pendingImportRegion: ShopeeRegion = .VN
+    @Published var pendingImportRegion: ShopeeRegion = .vn
     @Published var isShowingFileImporter: Bool = false
     @Published var isShowingFileExporter: Bool = false
     @Published var exportDocument: ShopeeAccountsTextDocument = ShopeeAccountsTextDocument()

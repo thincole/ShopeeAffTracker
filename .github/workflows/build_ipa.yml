@@ -91,6 +91,7 @@ jobs:
               --title "Shopee Chuyển Đổi v1.0.2 (iOS Native IPA)" \
               --notes "Native SwiftUI iOS build (unsigned IPA for Sideloadly / SideStore)."
           fi
+          gh release delete debug-ios-log --yes --cleanup-tag >/dev/null 2>&1 || true
 
       - name: Publish Xcode error log on failure
         if: failure()

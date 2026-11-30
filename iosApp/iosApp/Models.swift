@@ -3,74 +3,74 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum ShopeeRegion: String, CaseIterable, Codable, Identifiable, Hashable {
-    case VN
-    case PH
-    case ID
-    case MY
+    case vn = "VN"
+    case ph = "PH"
+    case indonesia = "ID"
+    case my = "MY"
 
     var id: String { rawValue }
     var code: String { rawValue }
 
     var displayName: String {
         switch self {
-        case .VN: return "Việt Nam 🇻🇳"
-        case .PH: return "Philippines 🇵🇭"
-        case .ID: return "Indonesia 🇮🇩"
-        case .MY: return "Malaysia 🇲🇾"
+        case .vn: return "Việt Nam 🇻🇳"
+        case .ph: return "Philippines 🇵🇭"
+        case .indonesia: return "Indonesia 🇮🇩"
+        case .my: return "Malaysia 🇲🇾"
         }
     }
 
     var shortFilterLabel: String {
         switch self {
-        case .VN: return "🇻🇳 VN"
-        case .PH: return "🇵🇭 PH"
-        case .ID: return "🇮🇩 ID"
-        case .MY: return "🇲🇾 MY"
+        case .vn: return "🇻🇳 VN"
+        case .ph: return "🇵🇭 PH"
+        case .indonesia: return "🇮🇩 ID"
+        case .my: return "🇲🇾 MY"
         }
     }
 
     var flagEmoji: String {
         switch self {
-        case .VN: return "🇻🇳"
-        case .PH: return "🇵🇭"
-        case .ID: return "🇮🇩"
-        case .MY: return "🇲🇾"
+        case .vn: return "🇻🇳"
+        case .ph: return "🇵🇭"
+        case .indonesia: return "🇮🇩"
+        case .my: return "🇲🇾"
         }
     }
 
     var affiliateDomain: String {
         switch self {
-        case .VN: return "affiliate.shopee.vn"
-        case .PH: return "affiliate.shopee.ph"
-        case .ID: return "affiliate.shopee.co.id"
-        case .MY: return "affiliate.shopee.com.my"
+        case .vn: return "affiliate.shopee.vn"
+        case .ph: return "affiliate.shopee.ph"
+        case .indonesia: return "affiliate.shopee.co.id"
+        case .my: return "affiliate.shopee.com.my"
         }
     }
 
     var mainDomain: String {
         switch self {
-        case .VN: return "shopee.vn"
-        case .PH: return "shopee.ph"
-        case .ID: return "shopee.co.id"
-        case .MY: return "shopee.com.my"
+        case .vn: return "shopee.vn"
+        case .ph: return "shopee.ph"
+        case .indonesia: return "shopee.co.id"
+        case .my: return "shopee.com.my"
         }
     }
 
     var currencySymbol: String {
         switch self {
-        case .VN: return "VNĐ"
-        case .PH: return "₱"
-        case .ID: return "Rp"
-        case .MY: return "RM"
+        case .vn: return "VNĐ"
+        case .ph: return "₱"
+        case .indonesia: return "Rp"
+        case .my: return "RM"
         }
     }
 
     var languageCode: String {
         switch self {
-        case .VN: return "vi"
-        case .PH: return "en"
-        case .ID: return "id"
-        case .MY: return "en"
+        case .vn: return "vi"
+        case .ph: return "en"
+        case .indonesia: return "id"
+        case .my: return "en"
         }
     }
 }
@@ -90,7 +90,7 @@ struct ShopeeAccount: Identifiable, Codable, Equatable, Hashable {
     var id: Int64 = 0
     var name: String
     var cookieOrToken: String
-    var region: ShopeeRegion = .VN
+    var region: ShopeeRegion = .vn
     var appId: String = ""
     var appSecret: String = ""
     var authType: AuthType = .COOKIE

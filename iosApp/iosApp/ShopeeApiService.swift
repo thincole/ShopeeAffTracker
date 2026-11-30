@@ -17,7 +17,7 @@ final class ShopeeApiService: @unchecked Sendable {
         self.session = URLSession(configuration: config)
     }
 
-    func fetchUserProfile(cookieStr: String, region: ShopeeRegion = .VN) async -> String? {
+    func fetchUserProfile(cookieStr: String, region: ShopeeRegion = .vn) async -> String? {
         guard let url = URL(string: "https://\(region.affiliateDomain)/api/v3/user/profile") else {
             return nil
         }
