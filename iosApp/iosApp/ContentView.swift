@@ -1,29 +1,562 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
-struct ContentView: View {
-    var body: some View {
-        VStack(spacing: 16) {
-            Image(systemName: "cart.fill")
-                .resizable()
-                .frame(width: 64, height: 64)
-                .foregroundColor(.orange)
+private enum ActiveHomeSheet: Identifiable {
+    case addAccount
+    case editAccount(ShopeeAccount)
+    case datePicker
+    case importTxt
+    case accountHistory(ShopeeAccount)
 
-            Text("Shopee Chuyển Đổi")
-                .font(.largeTitle)
-                .bold()
-
-            Text("Version 1.0.2 ▪ Đa Thị Trường")
-                .font(.subheadline)
-                .foregroundColor(.gray)
-
-            Text("Tác giả: Thinaptm")
-                .font(.caption)
-                .foregroundColor(.secondary)
+    var id: String {
+        switch self {
+        case .addAccount: return "addAccount"
+        case .editAccount(let acc): return "edit_\(acc.id)"
+        case .datePicker: return "datePicker"
+        case .importTxt: return "importTxt"
+        case .accountHistory(let acc): return "history_\(acc.id)"
         }
-        .padding()
     }
 }
 
-#Preview {
-    ContentView()
+struct ContentView: View {
+    @StateObject private var viewModel = MainViewModel()
+    @State private var activeSheet: ActiveHomeSheet? = nil
+    @State private var pendingAfterSheetDismiss: (() -> Void)? = nil
+    @State private var accountPendingDelete: ShopeeAccount? = nil
+
+    var body: some View {
+        Group {
+            if !viewModel.isAppActivated {
+                ActivationView(onActivationSuccess: {
+                    viewModel.onActivationCompleted()
+                })
+            } else {
+                mainHomeBody
+            }
+        }
+        .overlay(toastOverlay, alignment: .bottom)
+    }
+
+    private var mainHomeBody: some View {
+        ZStack {
+            AppTheme.screenBackground.ignoresSafeArea()
+
+            ScrollView {
+                VStack(spacing: 14) {
+                    headerSection
+                    marketFilterBar
+                    dateSelectorCard
+                    totalCommissionCard
+                    actionButtonsRow
+                    accountsListHeader
+                    accountsListSection
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .padding(.bottom, 24)
+            }
+            .refreshable {
+                await viewModel.refreshDataAsync()
+            }
+        }
+        .sheet(item: $activeSheet, onDismiss: {
+            viewModel.dismissAccountHistory()
+            if let nextAction = pendingAfterSheetDismiss {
+                pendingAfterSheetDismiss = nil
+                DispatchQueue.main.async {
+                    nextAction()
+                }
+            }
+        }) { sheet in
+            switch sheet {
+            case .addAccount:
+                AddAccountSheet(
+                    existingAccount: nil,
+                    currentReportDate: viewModel.selectedReportDate,
+                    existingDetail: nil,
+                    defaultRegion: viewModel.selectedMarketFilter,
+                    onDismiss: {
+                        activeSheet = nil
+                    },
+                    onOpenShopeeLogin: { region in
+                        pendingAfterSheetDismiss = {
+                            viewModel.openShopeeLogin(region: region)
+                        }
+                        activeSheet = nil
+                    },
+                    onImportTxtFile: {
+                        pendingAfterSheetDismiss = {
+                            activeSheet = .importTxt
+                        }
+                        activeSheet = nil
+                    },
+                    onSaveAccount: { account, comm, clicks, orders in
+                        activeSheet = nil
+                        viewModel.saveAccount(account, commission: comm, clicks: clicks, orders: orders)
+                    }
+                )
+
+            case .editAccount(let account):
+                let currentDetail = viewModel.detailForAccount(account.id)
+                AddAccountSheet(
+                    existingAccount: account,
+                    currentReportDate: viewModel.selectedReportDate,
+                    existingDetail: currentDetail,
+                    defaultRegion: account.region,
+                    onDismiss: {
+                        activeSheet = nil
+                    },
+                    onOpenShopeeLogin: { region in
+                        pendingAfterSheetDismiss = {
+                            viewModel.openShopeeLogin(region: region)
+                        }
+                        activeSheet = nil
+                    },
+                    onImportTxtFile: {
+                        pendingAfterSheetDismiss = {
+                            activeSheet = .importTxt
+                        }
+                        activeSheet = nil
+                    },
+                    onSaveAccount: { updatedAccount, comm, clicks, orders in
+                        activeSheet = nil
+                        viewModel.saveAccount(updatedAccount, commission: comm, clicks: clicks, orders: orders)
+                    }
+                )
+
+            case .datePicker:
+                DatePickerSheet(
+                    currentDate: viewModel.selectedReportDate,
+                    onDismiss: {
+                        activeSheet = nil
+                    },
+                    onDateSelected: { newDate in
+                        activeSheet = nil
+                        viewModel.setSelectedDate(newDate)
+                    }
+                )
+
+            case .importTxt:
+                ImportTxtSheet(
+                    initialRegion: viewModel.selectedMarketFilter,
+                    onDismiss: {
+                        activeSheet = nil
+                    },
+                    onConfirmSelectFile: { region in
+                        pendingAfterSheetDismiss = {
+                            viewModel.pendingImportRegion = region
+                            viewModel.isShowingFileImporter = true
+                        }
+                        activeSheet = nil
+                    }
+                )
+
+            case .accountHistory(let account):
+                AccountHistorySheet(
+                    account: account,
+                    selectedMonthIndex: viewModel.selectedHistoryMonthIndex,
+                    monthLabels: viewModel.historyMonthLabels,
+                    stats: viewModel.historyStats,
+                    isLoading: viewModel.isHistoryLoading,
+                    onDismiss: {
+                        activeSheet = nil
+                    },
+                    onSelectMonth: { idx in
+                        viewModel.setHistoryMonthIndex(idx)
+                    },
+                    onEditAccount: {
+                        pendingAfterSheetDismiss = {
+                            activeSheet = .editAccount(account)
+                        }
+                        activeSheet = nil
+                    }
+                )
+            }
+        }
+        .fullScreenCover(isPresented: $viewModel.showShopeeLoginSheet) {
+            ShopeeLoginSheet(
+                region: viewModel.loginRegion,
+                onDismiss: {
+                    viewModel.showShopeeLoginSheet = false
+                },
+                onLoginSuccess: { cookieStr in
+                    viewModel.onShopeeLoginSuccess(cookieStr: cookieStr, region: viewModel.loginRegion)
+                }
+            )
+        }
+        .background(
+            Color.clear
+                .fileImporter(
+                    isPresented: $viewModel.isShowingFileImporter,
+                    allowedContentTypes: [.plainText],
+                    allowsMultipleSelection: false
+                ) { result in
+                    viewModel.handleImportResult(result)
+                }
+        )
+        .background(
+            Color.clear
+                .fileExporter(
+                    isPresented: $viewModel.isShowingFileExporter,
+                    document: viewModel.exportDocument,
+                    contentType: .plainText,
+                    defaultFilename: "ShopeeAccounts_Backup.txt"
+                ) { result in
+                    viewModel.handleExportResult(result)
+                }
+        )
+        .alert("Xóa tài khoản?", isPresented: Binding(
+            get: { accountPendingDelete != nil },
+            set: { if !$0 { accountPendingDelete = nil } }
+        )) {
+            Button("Xóa", role: .destructive) {
+                if let acc = accountPendingDelete {
+                    viewModel.deleteAccount(acc.id)
+                }
+                accountPendingDelete = nil
+            }
+            Button("Hủy", role: .cancel) {
+                accountPendingDelete = nil
+            }
+        } message: {
+            Text("Xóa tài khoản '\(accountPendingDelete?.name ?? "")' và toàn bộ lịch sử báo cáo của tài khoản này?")
+        }
+    }
+
+    // MARK: - Sections
+
+    private var headerSection: some View {
+        HStack(alignment: .center) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Shopee Chuyển Đổi")
+                    .font(.system(size: 26, weight: .bold))
+                    .foregroundColor(AppTheme.textPrimaryDark)
+
+                Text("Tác giả: Thinaptm ▪ Version 1.0.2 ▪ Đa Thị Trường")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundColor(AppTheme.textSecondaryGray)
+            }
+
+            Spacer()
+
+            Button(action: { viewModel.toggleAmountVisibility() }) {
+                Image(systemName: viewModel.isAmountVisible ? "eye" : "eye.slash")
+                    .font(.system(size: 20, weight: .medium))
+                    .foregroundColor(AppTheme.textPrimaryDark)
+                    .frame(width: 44, height: 44)
+                    .background(Color.white)
+                    .clipShape(Circle())
+                    .shadow(color: Color.black.opacity(0.05), radius: 3, x: 0, y: 1)
+            }
+        }
+    }
+
+    private var marketFilterBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(ShopeeRegion.allCases) { region in
+                    let isSelected = viewModel.selectedMarketFilter == region
+                    Button(action: { viewModel.setMarketFilter(region) }) {
+                        Text(region.shortFilterLabel)
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundColor(isSelected ? .white : AppTheme.textPrimaryDark)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(isSelected ? AppTheme.shopeeOrange : AppTheme.pillUnselected)
+                            .cornerRadius(16)
+                    }
+                }
+            }
+        }
+    }
+
+    private var dateSelectorCard: some View {
+        HStack {
+            HStack(spacing: 4) {
+                Text("Kỳ:")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundColor(AppTheme.textPrimaryDark)
+
+                Text(viewModel.selectedReportDate)
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundColor(AppTheme.textPrimaryDark)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+
+            Spacer()
+
+            Button("Đổi") {
+                activeSheet = .datePicker
+            }
+            .font(.system(size: 16, weight: .bold))
+            .foregroundColor(AppTheme.shopeeRed)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .background(AppTheme.cardBackgroundLightYellow)
+        .cornerRadius(16)
+        .overlay(
+            RoundedRectangle(cornerRadius: 16)
+                .stroke(AppTheme.cardBorderYellow, lineWidth: 1)
+        )
+    }
+
+    private var totalCommissionCard: some View {
+        let totalCommission = viewModel.summaryReport?.totalCommission ?? 0
+        let totalAccounts = viewModel.summaryReport?.totalAccounts ?? viewModel.filteredAccounts.count
+        let lastUpdated = viewModel.summaryReport?.lastUpdatedTime ?? ""
+        let currency = viewModel.selectedMarketFilter.currencySymbol
+        let formattedCommission = viewModel.isAmountVisible
+            ? "\(AppFormatters.formatDots(totalCommission)) \(currency)"
+            : "•••••••• \(currency)"
+        let footerText = "\(totalAccounts) tài khoản" + (lastUpdated.isEmpty ? "" : " ▪ Cập nhật \(lastUpdated)")
+
+        return VStack(alignment: .leading, spacing: 6) {
+            Text("TỔNG HOA HỒNG CHUYỂN ĐỔI")
+                .font(.system(size: 14, weight: .bold))
+                .foregroundColor(Color.white.opacity(0.9))
+
+            Text(viewModel.selectedReportDate)
+                .font(.system(size: 13))
+                .foregroundColor(Color.white.opacity(0.85))
+
+            Text("💰 \(formattedCommission)")
+                .font(.system(size: 28, weight: .heavy))
+                .foregroundColor(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .padding(.top, 4)
+
+            Rectangle()
+                .fill(Color.white.opacity(0.25))
+                .frame(height: 1)
+                .padding(.vertical, 6)
+
+            Text(footerText)
+                .font(.system(size: 12))
+                .foregroundColor(Color.white.opacity(0.85))
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(AppTheme.shopeeOrange)
+        .cornerRadius(22)
+    }
+
+    private var actionButtonsRow: some View {
+        HStack(spacing: 8) {
+            Button(action: {
+                activeSheet = .addAccount
+            }) {
+                HStack(spacing: 4) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 14, weight: .bold))
+                    Text("Thêm TK")
+                        .font(.system(size: 13, weight: .bold))
+                }
+                .foregroundColor(.white)
+                .frame(maxWidth: .infinity)
+                .frame(height: 46)
+                .background(AppTheme.shopeeOrange)
+                .cornerRadius(14)
+            }
+
+            Button(action: {
+                activeSheet = .importTxt
+            }) {
+                HStack(spacing: 4) {
+                    Image(systemName: "square.and.arrow.down")
+                        .font(.system(size: 13, weight: .bold))
+                    Text("Nhập TXT")
+                        .font(.system(size: 13, weight: .bold))
+                }
+                .foregroundColor(AppTheme.shopeeOrange)
+                .frame(maxWidth: .infinity)
+                .frame(height: 46)
+                .background(Color.white)
+                .cornerRadius(14)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14)
+                        .stroke(AppTheme.shopeeOrange.opacity(0.7), lineWidth: 1)
+                )
+            }
+
+            Button(action: {
+                viewModel.prepareExportTxt()
+            }) {
+                HStack(spacing: 4) {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.system(size: 13, weight: .bold))
+                    Text("Xuất TXT")
+                        .font(.system(size: 13, weight: .bold))
+                }
+                .foregroundColor(AppTheme.shopeeOrange)
+                .frame(maxWidth: .infinity)
+                .frame(height: 46)
+                .background(Color.white)
+                .cornerRadius(14)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14)
+                        .stroke(AppTheme.shopeeOrange.opacity(0.7), lineWidth: 1)
+                )
+            }
+        }
+    }
+
+    private var accountsListHeader: some View {
+        HStack {
+            HStack(spacing: 6) {
+                Text("DANH SÁCH TÀI KHOẢN (\(viewModel.filteredAccounts.count))")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundColor(AppTheme.textSecondaryGray)
+
+                if viewModel.dieCount > 0 {
+                    Text("▪ ⚠️ Die: \(viewModel.dieCount)")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundColor(AppTheme.shopeeRed)
+                }
+            }
+
+            Spacer()
+
+            if viewModel.isLoading {
+                ProgressView()
+                    .progressViewStyle(CircularProgressViewStyle(tint: AppTheme.shopeeOrange))
+                    .scaleEffect(0.85)
+            } else {
+                Button(action: { viewModel.refreshData() }) {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundColor(AppTheme.shopeeOrange)
+                }
+            }
+        }
+        .padding(.top, 4)
+    }
+
+    private var accountsListSection: some View {
+        LazyVStack(spacing: 12) {
+            if viewModel.filteredAccounts.isEmpty {
+                VStack(spacing: 8) {
+                    Text("Chưa có tài khoản nào ở thị trường \(viewModel.selectedMarketFilter.displayName)")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundColor(AppTheme.textSecondaryGray)
+                        .multilineTextAlignment(.center)
+                    Text("Nhấn \"+ Thêm TK\" hoặc \"Nhập TXT\" để bắt đầu.")
+                        .font(.system(size: 12))
+                        .foregroundColor(AppTheme.textSecondaryGray.opacity(0.8))
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 28)
+                .background(Color.white)
+                .cornerRadius(16)
+            } else {
+                ForEach(viewModel.filteredAccounts) { account in
+                    AccountItemCardView(
+                        account: account,
+                        detail: viewModel.detailForAccount(account.id),
+                        isAmountVisible: viewModel.isAmountVisible,
+                        onTap: {
+                            viewModel.openAccountHistory(account)
+                            activeSheet = .accountHistory(account)
+                        },
+                        onEdit: {
+                            activeSheet = .editAccount(account)
+                        },
+                        onDelete: {
+                            accountPendingDelete = account
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var toastOverlay: some View {
+        if let msg = viewModel.toastMessage {
+            Text(msg)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(.white)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(Color.black.opacity(0.82))
+                .cornerRadius(12)
+                .padding(.horizontal, 20)
+                .padding(.bottom, 22)
+                .transition(.opacity)
+        }
+    }
+}
+
+private struct AccountItemCardView: View {
+    let account: ShopeeAccount
+    let detail: AccountCommissionDetail?
+    let isAmountVisible: Bool
+    let onTap: () -> Void
+    let onEdit: () -> Void
+    let onDelete: () -> Void
+
+    private var currency: String { detail?.currencySymbol ?? account.region.currencySymbol }
+    private var statusText: String { detail?.status ?? account.status }
+    private var isDie: Bool { statusText.contains("Die") || statusText.contains("Lỗi") }
+    private var commissionAmount: Int64 { detail?.totalCommission ?? 0 }
+    private var displayAmount: String {
+        isAmountVisible
+            ? "\(AppFormatters.formatDots(commissionAmount)) \(currency)"
+            : "•••••••• \(currency)"
+    }
+    private var clicks: Int { detail?.clickCount ?? 0 }
+    private var orders: Int { detail?.orderCount ?? 0 }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 8) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text("\(account.name) \(account.region.flagEmoji)")
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundColor(AppTheme.textPrimaryDark)
+                        .lineLimit(1)
+
+                    Text("(\(statusText))")
+                        .font(.system(size: 12, weight: isDie ? .bold : .regular))
+                        .foregroundColor(isDie ? AppTheme.shopeeRed : AppTheme.textSecondaryGray)
+                        .lineLimit(1)
+                }
+
+                Text("Hoa hồng chuyển đổi: \(displayAmount)")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(AppTheme.shopeeOrange)
+
+                Text("Lượt click: \(clicks) | Đơn chuyển đổi: \(orders)")
+                    .font(.system(size: 13))
+                    .foregroundColor(AppTheme.textSecondaryGray)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture(perform: onTap)
+
+            HStack(spacing: 4) {
+                Button(action: onEdit) {
+                    Image(systemName: "pencil")
+                        .font(.system(size: 16))
+                        .foregroundColor(AppTheme.textSecondaryGray)
+                        .frame(width: 36, height: 36)
+                }
+
+                Button(action: onDelete) {
+                    Image(systemName: "trash")
+                        .font(.system(size: 16))
+                        .foregroundColor(AppTheme.textSecondaryGray)
+                        .frame(width: 36, height: 36)
+                }
+            }
+        }
+        .padding(16)
+        .background(Color.white)
+        .cornerRadius(16)
+        .shadow(color: Color.black.opacity(0.05), radius: 4, x: 0, y: 2)
+    }
 }

@@ -42,15 +42,31 @@ jobs:
         with:
           xcode-version: latest-stable
 
-      - name: Build iOS App with Xcode
+      - name: Clean & Build Native iOS App (Unsigned)
         run: |
-          xcodebuild -project iosApp/iosApp.xcodeproj -scheme iosApp -sdk iphoneos -configuration Release -derivedDataPath build_derived CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO
+          set -euo pipefail
+          rm -rf build_derived build_ipa ShopeeCD01.02.ipa
+
+          xcodebuild \
+            -project iosApp/iosApp.xcodeproj \
+            -scheme iosApp \
+            -sdk iphoneos \
+            -configuration Release \
+            -derivedDataPath build_derived \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO
+
+          APP_PATH="build_derived/Build/Products/Release-iphoneos/ShopeeCD.app"
+          test -f "$APP_PATH/ShopeeCD"
+          file "$APP_PATH/ShopeeCD"
 
           mkdir -p build_ipa/Payload
-          cp -r build_derived/Build/Products/Release-iphoneos/ShopeeCD.app build_ipa/Payload/
+          cp -R "$APP_PATH" build_ipa/Payload/
 
-          cd build_ipa
-          zip -r ../ShopeeCD01.02.ipa Payload
+          (cd build_ipa && zip -ry ../ShopeeCD01.02.ipa Payload)
+          ls -lh ShopeeCD01.02.ipa
 
       - name: Upload iOS IPA
         uses: actions/upload-artifact@v4

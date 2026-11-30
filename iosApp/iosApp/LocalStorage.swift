@@ -1,0 +1,138 @@
+import Foundation
+
+private struct PersistedStore: Codable {
+    var nextAccountId: Int64 = 1
+    var accounts: [ShopeeAccount] = []
+    var dailyReports: [String: DailyReportRecord] = [:]
+}
+
+actor LocalStorage {
+    private let fileURL: URL
+    private var store: PersistedStore
+
+    init() {
+        let docsDir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        self.fileURL = docsDir.appendingPathComponent("shopee_aff_store.json")
+        self.store = LocalStorage.loadFromDisk(url: fileURL)
+    }
+
+    private static func loadFromDisk(url: URL) -> PersistedStore {
+        guard let data = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder().decode(PersistedStore.self, from: data) else {
+            return PersistedStore()
+        }
+        return decoded
+    }
+
+    private func persist() {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted]
+        guard let data = try? encoder.encode(store) else { return }
+        try? data.write(to: fileURL, options: [.atomic])
+    }
+
+    private func reportKey(accountId: Int64, reportDate: String) -> String {
+        return "\(accountId)_\(reportDate)"
+    }
+
+    func getAllAccounts() -> [ShopeeAccount] {
+        return store.accounts.sorted { $0.id < $1.id }
+    }
+
+    @discardableResult
+    func insertAccount(_ account: ShopeeAccount) -> Int64 {
+        if let existingIndex = store.accounts.firstIndex(where: { $0.name == account.name }) {
+            let existingId = store.accounts[existingIndex].id
+            var updated = account
+            updated.id = existingId
+            store.accounts[existingIndex] = updated
+            persist()
+            return existingId
+        } else {
+            let newId = store.nextAccountId
+            store.nextAccountId += 1
+            var inserted = account
+            inserted.id = newId
+            store.accounts.append(inserted)
+            persist()
+            return newId
+        }
+    }
+
+    func insertAccountsBatch(_ accounts: [ShopeeAccount]) -> Int {
+        var processed = 0
+        for account in accounts {
+            if let existingIndex = store.accounts.firstIndex(where: { $0.name == account.name }) {
+                let existingId = store.accounts[existingIndex].id
+                var updated = account
+                updated.id = existingId
+                store.accounts[existingIndex] = updated
+            } else {
+                let newId = store.nextAccountId
+                store.nextAccountId += 1
+                var inserted = account
+                inserted.id = newId
+                store.accounts.append(inserted)
+            }
+            processed += 1
+        }
+        persist()
+        return processed
+    }
+
+    func updateAccount(_ account: ShopeeAccount) {
+        if let index = store.accounts.firstIndex(where: { $0.id == account.id }) {
+            store.accounts[index] = account
+            persist()
+        }
+    }
+
+    func deleteAccount(accountId: Int64) {
+        store.accounts.removeAll { $0.id == accountId }
+        store.dailyReports = store.dailyReports.filter { $0.value.accountId != accountId }
+        persist()
+    }
+
+    func getDailyReport(
+        accountId: Int64,
+        accountName: String,
+        currencySymbol: String,
+        reportDate: String
+    ) -> AccountCommissionDetail? {
+        let key = reportKey(accountId: accountId, reportDate: reportDate)
+        guard let record = store.dailyReports[key] else { return nil }
+        return AccountCommissionDetail(
+            accountId: accountId,
+            accountName: accountName,
+            reportDate: reportDate,
+            totalCommission: record.totalCommission,
+            currencySymbol: currencySymbol,
+            reconciledPayment: 0,
+            clickCount: record.clickCount,
+            orderCount: record.orderCount,
+            itemsSoldCount: record.itemsSold,
+            status: "Thành công"
+        )
+    }
+
+    func saveDailyReport(
+        accountId: Int64,
+        reportDate: String,
+        commission: Int64,
+        clicks: Int,
+        orders: Int,
+        itemsSold: Int = 0
+    ) {
+        let key = reportKey(accountId: accountId, reportDate: reportDate)
+        store.dailyReports[key] = DailyReportRecord(
+            accountId: accountId,
+            reportDate: reportDate,
+            totalCommission: commission,
+            clickCount: clicks,
+            orderCount: orders,
+            itemsSold: itemsSold
+        )
+        persist()
+    }
+}

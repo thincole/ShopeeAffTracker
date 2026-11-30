@@ -9,13 +9,39 @@
 /* Begin PBXBuildFile section */
 		110000012C12345600000001 /* App.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110000022C12345600000001 /* App.swift */; };
 		110000032C12345600000001 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110000042C12345600000001 /* ContentView.swift */; };
+		110001012C12345600000001 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110001022C12345600000001 /* Theme.swift */; };
+		110001032C12345600000001 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110001042C12345600000001 /* Models.swift */; };
+		110001052C12345600000001 /* LocalStorage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110001062C12345600000001 /* LocalStorage.swift */; };
+		110001072C12345600000001 /* ActivationManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110001082C12345600000001 /* ActivationManager.swift */; };
+		110001092C12345600000001 /* ShopeeApiService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1100010A2C12345600000001 /* ShopeeApiService.swift */; };
+		1100010B2C12345600000001 /* ShopeeRepository.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1100010C2C12345600000001 /* ShopeeRepository.swift */; };
+		1100010D2C12345600000001 /* MainViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1100010E2C12345600000001 /* MainViewModel.swift */; };
+		1100010F2C12345600000001 /* ActivationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110001102C12345600000001 /* ActivationView.swift */; };
+		110001112C12345600000001 /* ShopeeLoginSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110001122C12345600000001 /* ShopeeLoginSheet.swift */; };
+		110001132C12345600000001 /* AddAccountSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110001142C12345600000001 /* AddAccountSheet.swift */; };
+		110001152C12345600000001 /* DatePickerSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110001162C12345600000001 /* DatePickerSheet.swift */; };
+		110001172C12345600000001 /* AccountHistorySheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110001182C12345600000001 /* AccountHistorySheet.swift */; };
+		110001192C12345600000001 /* ImportTxtSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1100011A2C12345600000001 /* ImportTxtSheet.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
-		110000002C12345600000001 /* iosApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = iosApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		110000002C12345600000001 /* ShopeeCD.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ShopeeCD.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		110000022C12345600000001 /* App.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App.swift; sourceTree = "<group>"; };
 		110000042C12345600000001 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		110000052C12345600000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		110001022C12345600000001 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
+		110001042C12345600000001 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
+		110001062C12345600000001 /* LocalStorage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalStorage.swift; sourceTree = "<group>"; };
+		110001082C12345600000001 /* ActivationManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActivationManager.swift; sourceTree = "<group>"; };
+		1100010A2C12345600000001 /* ShopeeApiService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShopeeApiService.swift; sourceTree = "<group>"; };
+		1100010C2C12345600000001 /* ShopeeRepository.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShopeeRepository.swift; sourceTree = "<group>"; };
+		1100010E2C12345600000001 /* MainViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainViewModel.swift; sourceTree = "<group>"; };
+		110001102C12345600000001 /* ActivationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActivationView.swift; sourceTree = "<group>"; };
+		110001122C12345600000001 /* ShopeeLoginSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShopeeLoginSheet.swift; sourceTree = "<group>"; };
+		110001142C12345600000001 /* AddAccountSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddAccountSheet.swift; sourceTree = "<group>"; };
+		110001162C12345600000001 /* DatePickerSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatePickerSheet.swift; sourceTree = "<group>"; };
+		110001182C12345600000001 /* AccountHistorySheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountHistorySheet.swift; sourceTree = "<group>"; };
+		1100011A2C12345600000001 /* ImportTxtSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImportTxtSheet.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -42,6 +68,19 @@
 			children = (
 				110000022C12345600000001 /* App.swift */,
 				110000042C12345600000001 /* ContentView.swift */,
+				110001022C12345600000001 /* Theme.swift */,
+				110001042C12345600000001 /* Models.swift */,
+				110001062C12345600000001 /* LocalStorage.swift */,
+				110001082C12345600000001 /* ActivationManager.swift */,
+				1100010A2C12345600000001 /* ShopeeApiService.swift */,
+				1100010C2C12345600000001 /* ShopeeRepository.swift */,
+				1100010E2C12345600000001 /* MainViewModel.swift */,
+				110001102C12345600000001 /* ActivationView.swift */,
+				110001122C12345600000001 /* ShopeeLoginSheet.swift */,
+				110001142C12345600000001 /* AddAccountSheet.swift */,
+				110001162C12345600000001 /* DatePickerSheet.swift */,
+				110001182C12345600000001 /* AccountHistorySheet.swift */,
+				1100011A2C12345600000001 /* ImportTxtSheet.swift */,
 				110000052C12345600000001 /* Info.plist */,
 			);
 			path = iosApp;
@@ -50,7 +89,7 @@
 		110000092C12345600000001 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				110000002C12345600000001 /* iosApp.app */,
+				110000002C12345600000001 /* ShopeeCD.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -70,8 +109,8 @@
 			dependencies = (
 			);
 			name = iosApp;
-			productName = iosApp;
-			productReference = 110000002C12345600000001 /* iosApp.app */;
+			productName = ShopeeCD;
+			productReference = 110000002C12345600000001 /* ShopeeCD.app */;
 			productType = "com.apple.product-type.application";
 		};
 /* End PBXNativeTarget section */
@@ -114,6 +153,19 @@
 			files = (
 				110000012C12345600000001 /* App.swift in Sources */,
 				110000032C12345600000001 /* ContentView.swift in Sources */,
+				110001012C12345600000001 /* Theme.swift in Sources */,
+				110001032C12345600000001 /* Models.swift in Sources */,
+				110001052C12345600000001 /* LocalStorage.swift in Sources */,
+				110001072C12345600000001 /* ActivationManager.swift in Sources */,
+				110001092C12345600000001 /* ShopeeApiService.swift in Sources */,
+				1100010B2C12345600000001 /* ShopeeRepository.swift in Sources */,
+				1100010D2C12345600000001 /* MainViewModel.swift in Sources */,
+				1100010F2C12345600000001 /* ActivationView.swift in Sources */,
+				110001112C12345600000001 /* ShopeeLoginSheet.swift in Sources */,
+				110001132C12345600000001 /* AddAccountSheet.swift in Sources */,
+				110001152C12345600000001 /* DatePickerSheet.swift in Sources */,
+				110001172C12345600000001 /* AccountHistorySheet.swift in Sources */,
+				110001192C12345600000001 /* ImportTxtSheet.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -125,20 +177,28 @@
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
 				CODE_SIGNING_ALLOWED = NO;
+				CODE_SIGNING_REQUIRED = NO;
 				CODE_SIGN_IDENTITY = "";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 2;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_BITCODE = NO;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = iosApp/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
 				MARKETING_VERSION = 1.0.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.thincole.shopeeaffconversion;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -149,20 +209,28 @@
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
 				CODE_SIGNING_ALLOWED = NO;
+				CODE_SIGNING_REQUIRED = NO;
 				CODE_SIGN_IDENTITY = "";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 2;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_BITCODE = NO;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = iosApp/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
 				MARKETING_VERSION = 1.0.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.thincole.shopeeaffconversion;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -173,20 +241,28 @@
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
 				CODE_SIGNING_ALLOWED = NO;
+				CODE_SIGNING_REQUIRED = NO;
 				CODE_SIGN_IDENTITY = "";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 2;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_BITCODE = NO;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = iosApp/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
 				MARKETING_VERSION = 1.0.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.thincole.shopeeaffconversion;
 				PRODUCT_NAME = "ShopeeCD";
 				SDKROOT = iphoneos;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -197,20 +273,28 @@
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
 				CODE_SIGNING_ALLOWED = NO;
+				CODE_SIGNING_REQUIRED = NO;
 				CODE_SIGN_IDENTITY = "";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 2;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_BITCODE = NO;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = iosApp/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
 				MARKETING_VERSION = 1.0.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.thincole.shopeeaffconversion;
 				PRODUCT_NAME = "ShopeeCD";
 				SDKROOT = iphoneos;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
