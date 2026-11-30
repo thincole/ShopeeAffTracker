@@ -5,6 +5,9 @@ on:
     branches: [ "main" ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-android:
     name: Build Android APK
@@ -73,3 +76,15 @@ jobs:
         with:
           name: ShopeeCD01.02-IPA
           path: ShopeeCD01.02.ipa
+
+      - name: Publish iOS IPA to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view v1.0.2-ios >/dev/null 2>&1; then
+            gh release upload v1.0.2-ios ShopeeCD01.02.ipa --clobber
+          else
+            gh release create v1.0.2-ios ShopeeCD01.02.ipa \
+              --title "Shopee Chuyển Đổi v1.0.2 (iOS Native IPA)" \
+              --notes "Native SwiftUI iOS build (unsigned IPA for Sideloadly / SideStore)."
+          fi
