@@ -36,7 +36,7 @@ jobs:
 
   build-ios:
     name: Build Native iOS App & IPA
-    runs-on: macos-latest
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
@@ -48,18 +48,21 @@ jobs:
       - name: Clean & Build Native iOS App (Unsigned)
         run: |
           set -euo pipefail
-          rm -rf build_derived build_ipa ShopeeCD01.02.ipa
+          rm -rf build_derived build_ipa ShopeeCD01.02.ipa xcodebuild.log
+          xcodebuild -version
 
           xcodebuild \
             -project iosApp/iosApp.xcodeproj \
             -scheme iosApp \
+            -destination 'generic/platform=iOS' \
             -sdk iphoneos \
             -configuration Release \
             -derivedDataPath build_derived \
+            SWIFT_STRICT_CONCURRENCY=minimal \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
-            AD_HOC_CODE_SIGNING_ALLOWED=NO
+            AD_HOC_CODE_SIGNING_ALLOWED=NO 2>&1 | tee xcodebuild.log
 
           APP_PATH="build_derived/Build/Products/Release-iphoneos/ShopeeCD.app"
           test -f "$APP_PATH/ShopeeCD"
@@ -87,4 +90,18 @@ jobs:
             gh release create v1.0.2-ios ShopeeCD01.02.ipa \
               --title "Shopee Chuyển Đổi v1.0.2 (iOS Native IPA)" \
               --notes "Native SwiftUI iOS build (unsigned IPA for Sideloadly / SideStore)."
+          fi
+
+      - name: Publish Xcode error log on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ -f xcodebuild.log ]; then
+            tail -n 200 xcodebuild.log > xcodebuild-tail.log
+            if gh release view debug-ios-log >/dev/null 2>&1; then
+              gh release upload debug-ios-log xcodebuild-tail.log --clobber
+            else
+              gh release create debug-ios-log xcodebuild-tail.log --prerelease --title "Debug iOS Log" --notes "Temporary build failure log"
+            fi
           fi
