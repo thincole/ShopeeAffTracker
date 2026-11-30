@@ -22,6 +22,7 @@
 		110001152C12345600000001 /* DatePickerSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110001162C12345600000001 /* DatePickerSheet.swift */; };
 		110001172C12345600000001 /* AccountHistorySheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110001182C12345600000001 /* AccountHistorySheet.swift */; };
 		110001192C12345600000001 /* ImportTxtSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1100011A2C12345600000001 /* ImportTxtSheet.swift */; };
+		110002012C12345600000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 110002022C12345600000001 /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -42,6 +43,7 @@
 		110001162C12345600000001 /* DatePickerSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatePickerSheet.swift; sourceTree = "<group>"; };
 		110001182C12345600000001 /* AccountHistorySheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountHistorySheet.swift; sourceTree = "<group>"; };
 		1100011A2C12345600000001 /* ImportTxtSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImportTxtSheet.swift; sourceTree = "<group>"; };
+		110002022C12345600000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -81,6 +83,7 @@
 				110001162C12345600000001 /* DatePickerSheet.swift */,
 				110001182C12345600000001 /* AccountHistorySheet.swift */,
 				1100011A2C12345600000001 /* ImportTxtSheet.swift */,
+				110002022C12345600000001 /* Assets.xcassets */,
 				110000052C12345600000001 /* Info.plist */,
 			);
 			path = iosApp;
@@ -103,6 +106,7 @@
 			buildPhases = (
 				1100000C2C12345600000001 /* Sources */,
 				110000062C12345600000001 /* Frameworks */,
+				110002032C12345600000001 /* Resources */,
 			);
 			buildRules = (
 			);
@@ -145,6 +149,17 @@
 			);
 		};
 /* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		110002032C12345600000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				110002012C12345600000001 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		1100000C2C12345600000001 /* Sources */ = {
@@ -240,6 +255,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ANALYZER_NONNULL = YES;
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
@@ -272,6 +288,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ANALYZER_NONNULL = YES;
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
