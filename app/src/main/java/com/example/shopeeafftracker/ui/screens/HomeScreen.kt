@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FileUpload
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
@@ -65,6 +66,7 @@ import com.example.shopeeafftracker.ui.theme.CardBackgroundLightYellow
 import com.example.shopeeafftracker.ui.theme.CardBorderYellow
 import com.example.shopeeafftracker.ui.theme.ScreenBackground
 import com.example.shopeeafftracker.ui.theme.ShopeeOrange
+import com.example.shopeeafftracker.ui.theme.ShopeeOrangeLight
 import com.example.shopeeafftracker.ui.theme.ShopeeRed
 import com.example.shopeeafftracker.ui.theme.TextPrimaryDark
 import com.example.shopeeafftracker.ui.theme.TextSecondaryGray
@@ -666,19 +668,61 @@ private fun AccountItemCard(
                 )
             }
 
+            Spacer(modifier = Modifier.width(8.dp))
+
+            val postedVideos = detail?.videoCount ?: account.videoCount
+            val videoText = if (postedVideos != null) formatter.format(postedVideos.toLong()) else "--"
+            Column(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(ShopeeOrangeLight)
+                    .border(
+                        width = 1.dp,
+                        color = ShopeeOrange.copy(alpha = 0.22f),
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Default.PlayArrow,
+                        contentDescription = null,
+                        tint = ShopeeOrange,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(modifier = Modifier.width(2.dp))
+                    Text(
+                        text = videoText,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
+                        color = TextPrimaryDark,
+                        maxLines = 1
+                    )
+                }
+                Text(
+                    text = "video",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = TextSecondaryGray
+                )
+            }
+
             Row {
-                IconButton(onClick = onEdit) {
+                IconButton(onClick = onEdit, modifier = Modifier.size(36.dp)) {
                     Icon(
                         imageVector = Icons.Default.Edit,
                         contentDescription = "Sửa tài khoản / Chỉ số",
-                        tint = TextSecondaryGray
+                        tint = TextSecondaryGray,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
-                IconButton(onClick = onDelete) {
+                IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
                     Icon(
                         imageVector = Icons.Default.Delete,
                         contentDescription = "Xóa tài khoản",
-                        tint = TextSecondaryGray
+                        tint = TextSecondaryGray,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }

@@ -98,7 +98,16 @@ class ShopeeRepository(
             val deferreds = chunk.map { account ->
                 async {
                     if (account.cookieOrToken.isNotBlank()) {
-                        val apiReport = apiService.fetchAccountCommission(account, reportDate, mode)
+                        val reportDeferred = async { apiService.fetchAccountCommission(account, reportDate, mode) }
+                        val videoDeferred = async { apiService.fetchPostedVideoCount(account) }
+
+                        val apiReport = reportDeferred.await()
+                        val liveVideoCount = videoDeferred.await()
+                        if (liveVideoCount != null) {
+                            dbHelper.updateAccountVideoCount(account.id, liveVideoCount)
+                        }
+                        val resolvedVideoCount = liveVideoCount ?: account.videoCount
+
                         if (apiReport.status == "Thành công") {
                             dbHelper.saveDailyReport(
                                 accountId = account.id,
@@ -108,12 +117,32 @@ class ShopeeRepository(
                                 orders = apiReport.orderCount,
                                 itemsSold = apiReport.itemsSoldCount
                             )
-                            return@async apiReport
+                            return@async apiReport.copy(videoCount = resolvedVideoCount)
                         }
+
+                        val storedReport = dbHelper.getDailyReport(account.id, account.name, reportDate)
+                        return@async (storedReport?.copy(
+                            currencySymbol = account.region.currencySymbol,
+                            videoCount = resolvedVideoCount
+                        ) ?: AccountCommissionDetail(
+                            accountId = account.id,
+                            accountName = account.name,
+                            reportDate = reportDate,
+                            totalCommission = 0L,
+                            currencySymbol = account.region.currencySymbol,
+                            reconciledPayment = 0L,
+                            clickCount = 0,
+                            orderCount = 0,
+                            videoCount = resolvedVideoCount,
+                            status = "Die Cookie"
+                        ))
                     }
 
                     val storedReport = dbHelper.getDailyReport(account.id, account.name, reportDate)
-                    storedReport ?: AccountCommissionDetail(
+                    storedReport?.copy(
+                        currencySymbol = account.region.currencySymbol,
+                        videoCount = account.videoCount
+                    ) ?: AccountCommissionDetail(
                         accountId = account.id,
                         accountName = account.name,
                         reportDate = reportDate,
@@ -122,7 +151,8 @@ class ShopeeRepository(
                         reconciledPayment = 0L,
                         clickCount = 0,
                         orderCount = 0,
-                        status = if (account.cookieOrToken.isNotBlank()) "Die Cookie" else "Chưa dán Cookie"
+                        videoCount = account.videoCount,
+                        status = "Chưa dán Cookie"
                     )
                 }
             }

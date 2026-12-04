@@ -514,6 +514,13 @@ private struct AccountItemCardView: View {
     }
     private var clicks: Int { detail?.clickCount ?? 0 }
     private var orders: Int { detail?.orderCount ?? 0 }
+    private var postedVideos: Int? { detail?.videoCount ?? account.videoCount }
+    private var videoCountText: String {
+        if let v = postedVideos {
+            return AppFormatters.formatCommas(v)
+        }
+        return "--"
+    }
 
     var body: some View {
         HStack(alignment: .center, spacing: 8) {
@@ -542,23 +549,51 @@ private struct AccountItemCardView: View {
             .contentShape(Rectangle())
             .onTapGesture(perform: onTap)
 
-            HStack(spacing: 4) {
+            // Posted Videos Badge (right in the middle-right column)
+            VStack(spacing: 2) {
+                HStack(spacing: 3) {
+                    Image(systemName: "play.rectangle.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(AppTheme.shopeeOrange)
+                    Text(videoCountText)
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundColor(AppTheme.textPrimaryDark)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                }
+                Text("video")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundColor(AppTheme.textSecondaryGray)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .frame(minWidth: 56)
+            .background(AppTheme.shopeeOrangeLight)
+            .cornerRadius(10)
+            .overlay(
+                RoundedRectangle(cornerRadius: 10)
+                    .stroke(AppTheme.shopeeOrange.opacity(0.22), lineWidth: 1)
+            )
+            .onTapGesture(perform: onTap)
+
+            HStack(spacing: 2) {
                 Button(action: onEdit) {
                     Image(systemName: "pencil")
                         .font(.system(size: 16))
                         .foregroundColor(AppTheme.textSecondaryGray)
-                        .frame(width: 36, height: 36)
+                        .frame(width: 32, height: 36)
                 }
 
                 Button(action: onDelete) {
                     Image(systemName: "trash")
                         .font(.system(size: 16))
                         .foregroundColor(AppTheme.textSecondaryGray)
-                        .frame(width: 36, height: 36)
+                        .frame(width: 32, height: 36)
                 }
             }
         }
-        .padding(16)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 15)
         .background(Color.white)
         .cornerRadius(16)
         .shadow(color: Color.black.opacity(0.05), radius: 4, x: 0, y: 2)

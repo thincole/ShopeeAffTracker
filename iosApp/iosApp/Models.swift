@@ -56,6 +56,31 @@ enum ShopeeRegion: String, CaseIterable, Codable, Identifiable, Hashable {
         }
     }
 
+    var creatorDomain: String {
+        switch self {
+        case .vn: return "creator.shopee.vn"
+        case .ph: return "creator.shopee.ph"
+        case .indonesia: return "creator.shopee.co.id"
+        case .my: return "creator.shopee.com.my"
+        }
+    }
+
+    var domainSuffix: String {
+        switch self {
+        case .vn: return "vn"
+        case .ph: return "ph"
+        case .indonesia: return "co.id"
+        case .my: return "com.my"
+        }
+    }
+
+    var timezoneOffset: String {
+        switch self {
+        case .vn, .indonesia: return "+0700"
+        case .ph, .my: return "+0800"
+        }
+    }
+
     var currencySymbol: String {
         switch self {
         case .vn: return "VNĐ"
@@ -96,6 +121,7 @@ struct ShopeeAccount: Identifiable, Codable, Equatable, Hashable {
     var authType: AuthType = .COOKIE
     var status: String = "Hoạt động"
     var lastUpdated: String = ""
+    var videoCount: Int? = nil
 }
 
 struct AccountCommissionDetail: Identifiable, Equatable {
@@ -109,6 +135,7 @@ struct AccountCommissionDetail: Identifiable, Equatable {
     let clickCount: Int
     let orderCount: Int
     let itemsSoldCount: Int
+    let videoCount: Int?
     let status: String
     let errorMessage: String
 
@@ -122,6 +149,7 @@ struct AccountCommissionDetail: Identifiable, Equatable {
         clickCount: Int = 0,
         orderCount: Int = 0,
         itemsSoldCount: Int = 0,
+        videoCount: Int? = nil,
         status: String = "Thành công",
         errorMessage: String = ""
     ) {
@@ -134,6 +162,7 @@ struct AccountCommissionDetail: Identifiable, Equatable {
         self.clickCount = clickCount
         self.orderCount = orderCount
         self.itemsSoldCount = itemsSoldCount
+        self.videoCount = videoCount
         self.status = status
         self.errorMessage = errorMessage
     }

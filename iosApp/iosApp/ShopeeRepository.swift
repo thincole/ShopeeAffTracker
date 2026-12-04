@@ -64,7 +64,12 @@ final class ShopeeRepository: @unchecked Sendable {
             let chunkResults = await withTaskGroup(of: (Int, AccountCommissionDetail).self) { group -> [AccountCommissionDetail] in
                 for (offset, account) in chunk.enumerated() {
                     group.addTask {
-                        let detail = await self.fetchOrFallback(account: account, reportDate: reportDate, mode: mode)
+                        let detail = await self.fetchOrFallback(
+                            account: account,
+                            reportDate: reportDate,
+                            mode: mode,
+                            includeVideoCount: true
+                        )
                         return (offset, detail)
                     }
                 }
@@ -97,18 +102,33 @@ final class ShopeeRepository: @unchecked Sendable {
     }
 
     func fetchSingleAccountReport(account: ShopeeAccount, reportDate: String) async -> AccountCommissionDetail {
-        return await fetchOrFallback(account: account, reportDate: reportDate, mode: .CONVERSION)
+        return await fetchOrFallback(
+            account: account,
+            reportDate: reportDate,
+            mode: .CONVERSION,
+            includeVideoCount: false
+        )
     }
 
     private func fetchOrFallback(
         account: ShopeeAccount,
         reportDate: String,
-        mode: ReportMode
+        mode: ReportMode,
+        includeVideoCount: Bool
     ) async -> AccountCommissionDetail {
         let hasCookie = !account.cookieOrToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 
         if hasCookie {
-            let apiReport = await apiService.fetchAccountCommission(account: account, reportDate: reportDate, mode: mode)
+            async let apiReportTask = apiService.fetchAccountCommission(account: account, reportDate: reportDate, mode: mode)
+            async let videoCountTask: Int? = includeVideoCount ? apiService.fetchPostedVideoCount(account: account) : nil
+
+            let apiReport = await apiReportTask
+            let liveVideoCount = await videoCountTask
+            if let liveVideoCount = liveVideoCount {
+                await storage.updateAccountVideoCount(accountId: account.id, videoCount: liveVideoCount)
+            }
+            let resolvedVideoCount = liveVideoCount ?? account.videoCount
+
             if apiReport.status == "Thành công" {
                 await storage.saveDailyReport(
                     accountId: account.id,
@@ -118,8 +138,56 @@ final class ShopeeRepository: @unchecked Sendable {
                     orders: apiReport.orderCount,
                     itemsSold: apiReport.itemsSoldCount
                 )
-                return apiReport
+                return AccountCommissionDetail(
+                    accountId: apiReport.accountId,
+                    accountName: apiReport.accountName,
+                    reportDate: apiReport.reportDate,
+                    totalCommission: apiReport.totalCommission,
+                    currencySymbol: apiReport.currencySymbol,
+                    reconciledPayment: apiReport.reconciledPayment,
+                    clickCount: apiReport.clickCount,
+                    orderCount: apiReport.orderCount,
+                    itemsSoldCount: apiReport.itemsSoldCount,
+                    videoCount: resolvedVideoCount,
+                    status: apiReport.status,
+                    errorMessage: apiReport.errorMessage
+                )
             }
+
+            if let stored = await storage.getDailyReport(
+                accountId: account.id,
+                accountName: account.name,
+                currencySymbol: account.region.currencySymbol,
+                reportDate: reportDate
+            ) {
+                return AccountCommissionDetail(
+                    accountId: stored.accountId,
+                    accountName: stored.accountName,
+                    reportDate: stored.reportDate,
+                    totalCommission: stored.totalCommission,
+                    currencySymbol: stored.currencySymbol,
+                    reconciledPayment: stored.reconciledPayment,
+                    clickCount: stored.clickCount,
+                    orderCount: stored.orderCount,
+                    itemsSoldCount: stored.itemsSoldCount,
+                    videoCount: resolvedVideoCount,
+                    status: stored.status,
+                    errorMessage: stored.errorMessage
+                )
+            }
+
+            return AccountCommissionDetail(
+                accountId: account.id,
+                accountName: account.name,
+                reportDate: reportDate,
+                totalCommission: 0,
+                currencySymbol: account.region.currencySymbol,
+                reconciledPayment: 0,
+                clickCount: 0,
+                orderCount: 0,
+                videoCount: resolvedVideoCount,
+                status: "Die Cookie"
+            )
         }
 
         if let stored = await storage.getDailyReport(
@@ -128,7 +196,20 @@ final class ShopeeRepository: @unchecked Sendable {
             currencySymbol: account.region.currencySymbol,
             reportDate: reportDate
         ) {
-            return stored
+            return AccountCommissionDetail(
+                accountId: stored.accountId,
+                accountName: stored.accountName,
+                reportDate: stored.reportDate,
+                totalCommission: stored.totalCommission,
+                currencySymbol: stored.currencySymbol,
+                reconciledPayment: stored.reconciledPayment,
+                clickCount: stored.clickCount,
+                orderCount: stored.orderCount,
+                itemsSoldCount: stored.itemsSoldCount,
+                videoCount: account.videoCount,
+                status: stored.status,
+                errorMessage: stored.errorMessage
+            )
         }
 
         return AccountCommissionDetail(
@@ -140,7 +221,8 @@ final class ShopeeRepository: @unchecked Sendable {
             reconciledPayment: 0,
             clickCount: 0,
             orderCount: 0,
-            status: hasCookie ? "Die Cookie" : "Chưa dán Cookie"
+            videoCount: account.videoCount,
+            status: "Chưa dán Cookie"
         )
     }
 }

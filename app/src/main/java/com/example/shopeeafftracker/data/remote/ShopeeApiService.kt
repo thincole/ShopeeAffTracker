@@ -10,6 +10,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
@@ -55,6 +56,113 @@ class ShopeeApiService {
         } catch (e: Exception) {
             null
         }
+    }
+
+    suspend fun fetchPostedVideoCount(account: ShopeeAccount): Int? = withContext(Dispatchers.IO) {
+        val cookie = account.cookieOrToken.trim()
+        if (cookie.isBlank()) return@withContext null
+
+        val region = account.region
+        val creatorBase = "https://${region.creatorDomain}"
+
+        // Tier 1: Creator Center Video Manager (total posted videos on channel)
+        val publishUrls = listOf(
+            "$creatorBase/publish/pc/api/video/list?page=1&pageSize=1&order=desc&orderBy=publishTime",
+            "$creatorBase/publish/pc/api/video/list?page=1&pageSize=1&order=0&orderBy=0"
+        )
+        for (url in publishUrls) {
+            val count = fetchCreatorVideoTotal(
+                url = url,
+                cookie = cookie,
+                region = region,
+                referer = "$creatorBase/video-upload/manage"
+            )
+            if (count != null) return@withContext count
+        }
+
+        // Tier 2 fallback: Creator Center Video Insight list (last 30d)
+        val cal = Calendar.getInstance(TimeZone.getTimeZone("Asia/Ho_Chi_Minh"))
+        cal.add(Calendar.DAY_OF_YEAR, -1)
+        val endDateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("Asia/Ho_Chi_Minh")
+        }
+        val endDate = endDateFmt.format(cal.time)
+        val insightUrl = "$creatorBase/supply/api/sellercenter/video/v2/videolist?page=1&pageSize=1&name=&orderBy=&sort=&timeDim=30d&endDate=$endDate"
+        fetchCreatorVideoTotal(
+            url = insightUrl,
+            cookie = cookie,
+            region = region,
+            referer = "$creatorBase/insight/video/list"
+        )
+    }
+
+    private fun fetchCreatorVideoTotal(
+        url: String,
+        cookie: String,
+        region: ShopeeRegion,
+        referer: String
+    ): Int? {
+        return try {
+            val request = Request.Builder()
+                .url(url)
+                .addHeader("Cookie", cookie)
+                .addHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36")
+                .addHeader("Referer", referer)
+                .addHeader("Origin", "https://${region.creatorDomain}")
+                .addHeader("language", region.languageCode)
+                .addHeader("x-region", region.code.lowercase(Locale.US))
+                .addHeader("x-region-domain", region.domainSuffix)
+                .addHeader("x-region-timezone", region.timezoneOffset)
+                .addHeader("x-env", "live")
+                .get()
+                .build()
+
+            val response = client.newCall(request).execute()
+            val jsonStr = response.body?.string() ?: ""
+            if (!response.isSuccessful || jsonStr.isBlank()) return null
+
+            val root = JsonParser.parseString(jsonStr).asJsonObject
+            if (!root.has("code") || root.get("code").asInt != 0 || !root.has("data") || !root.get("data").isJsonObject) {
+                return null
+            }
+
+            val data = root.getAsJsonObject("data")
+            extractTotalVideoCount(data)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun extractTotalVideoCount(data: com.google.gson.JsonObject): Int? {
+        val directKeys = listOf(
+            "total", "totalCount", "total_count",
+            "videoCount", "video_count", "postCount", "post_count", "count"
+        )
+        for (key in directKeys) {
+            if (data.has(key) && !data.get(key).isJsonNull) {
+                val parsed = data.get(key).asString.toIntOrNull()
+                if (parsed != null && parsed >= 0) return parsed
+            }
+        }
+        val nestedKeys = listOf("page", "pagination", "pageInfo", "page_info")
+        for (container in nestedKeys) {
+            if (data.has(container) && data.get(container).isJsonObject) {
+                val obj = data.getAsJsonObject(container)
+                for (key in directKeys) {
+                    if (obj.has(key) && !obj.get(key).isJsonNull) {
+                        val parsed = obj.get(key).asString.toIntOrNull()
+                        if (parsed != null && parsed >= 0) return parsed
+                    }
+                }
+            }
+        }
+        if (data.has("list") && data.get("list").isJsonArray) {
+            return data.getAsJsonArray("list").size()
+        }
+        if (data.has("videoList") && data.get("videoList").isJsonArray) {
+            return data.getAsJsonArray("videoList").size()
+        }
+        return null
     }
 
     suspend fun fetchAccountCommission(

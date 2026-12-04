@@ -55,6 +55,112 @@ final class ShopeeApiService: @unchecked Sendable {
         }
     }
 
+    func fetchPostedVideoCount(account: ShopeeAccount) async -> Int? {
+        let cookie = account.cookieOrToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cookie.isEmpty else { return nil }
+
+        let region = account.region
+        let creatorBase = "https://\(region.creatorDomain)"
+
+        // Tier 1: Creator Center Video Manager (total posted videos on channel)
+        let publishUrls = [
+            "\(creatorBase)/publish/pc/api/video/list?page=1&pageSize=1&order=desc&orderBy=publishTime",
+            "\(creatorBase)/publish/pc/api/video/list?page=1&pageSize=1&order=0&orderBy=0"
+        ]
+        for urlStr in publishUrls {
+            if let count = await fetchCreatorVideoTotal(
+                urlStr: urlStr,
+                cookie: cookie,
+                region: region,
+                referer: "\(creatorBase)/video-upload/manage"
+            ) {
+                return count
+            }
+        }
+
+        // Tier 2 fallback: Creator Center Video Insight list (last 30d)
+        let cal = AppFormatters.vnCalendar
+        let yesterday = cal.date(byAdding: .day, value: -1, to: Date()) ?? Date()
+        let endDate = AppFormatters.makeDateFormatter("yyyy-MM-dd").string(from: yesterday)
+        let insightUrl = "\(creatorBase)/supply/api/sellercenter/video/v2/videolist?page=1&pageSize=1&name=&orderBy=&sort=&timeDim=30d&endDate=\(endDate)"
+        return await fetchCreatorVideoTotal(
+            urlStr: insightUrl,
+            cookie: cookie,
+            region: region,
+            referer: "\(creatorBase)/insight/video/list"
+        )
+    }
+
+    private func fetchCreatorVideoTotal(
+        urlStr: String,
+        cookie: String,
+        region: ShopeeRegion,
+        referer: String
+    ) async -> Int? {
+        guard let url = URL(string: urlStr) else { return nil }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.httpShouldHandleCookies = false
+        request.setValue(cookie, forHTTPHeaderField: "Cookie")
+        request.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(referer, forHTTPHeaderField: "Referer")
+        request.setValue("https://\(region.creatorDomain)", forHTTPHeaderField: "Origin")
+        request.setValue(region.languageCode, forHTTPHeaderField: "language")
+        request.setValue(region.code.lowercased(), forHTTPHeaderField: "x-region")
+        request.setValue(region.domainSuffix, forHTTPHeaderField: "x-region-domain")
+        request.setValue(region.timezoneOffset, forHTTPHeaderField: "x-region-timezone")
+        request.setValue("live", forHTTPHeaderField: "x-env")
+
+        do {
+            let (data, response) = try await session.data(for: request)
+            guard let httpResponse = response as? HTTPURLResponse,
+                  (200...299).contains(httpResponse.statusCode),
+                  !data.isEmpty,
+                  let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let code = parseInt(root["code"]),
+                  code == 0,
+                  let dataObj = root["data"] as? [String: Any] else {
+                return nil
+            }
+
+            return extractTotalVideoCount(from: dataObj)
+        } catch {
+            return nil
+        }
+    }
+
+    private func extractTotalVideoCount(from dataObj: [String: Any]) -> Int? {
+        let directKeys = [
+            "total", "totalCount", "total_count",
+            "videoCount", "video_count", "postCount", "post_count", "count"
+        ]
+        for key in directKeys {
+            if let val = parseInt(dataObj[key]), val >= 0 {
+                return val
+            }
+        }
+
+        let nestedContainers = ["page", "pagination", "pageInfo", "page_info"]
+        for containerKey in nestedContainers {
+            if let nested = dataObj[containerKey] as? [String: Any] {
+                for key in directKeys {
+                    if let val = parseInt(nested[key]), val >= 0 {
+                        return val
+                    }
+                }
+            }
+        }
+
+        if let list = dataObj["list"] as? [Any] {
+            return list.count
+        }
+        if let list = dataObj["videoList"] as? [Any] {
+            return list.count
+        }
+        return nil
+    }
+
     func fetchAccountCommission(
         account: ShopeeAccount,
         reportDate: String,

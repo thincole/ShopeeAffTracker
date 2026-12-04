@@ -14,7 +14,7 @@ class AccountDatabaseHelper(context: Context) :
 
     companion object {
         private const val DATABASE_NAME = "shopee_accounts.db"
-        private const val DATABASE_VERSION = 6
+        private const val DATABASE_VERSION = 7
 
         private const val TABLE_ACCOUNTS = "shopee_accounts"
         private const val COLUMN_ID = "id"
@@ -29,6 +29,7 @@ class AccountDatabaseHelper(context: Context) :
         private const val COLUMN_MANUAL_COMMISSION = "manual_commission"
         private const val COLUMN_MANUAL_CLICKS = "manual_clicks"
         private const val COLUMN_MANUAL_ORDERS = "manual_orders"
+        private const val COLUMN_VIDEO_COUNT = "video_count"
 
         private const val TABLE_DAILY_REPORTS = "daily_reports"
         private const val COLUMN_R_ID = "id"
@@ -54,7 +55,8 @@ class AccountDatabaseHelper(context: Context) :
                 $COLUMN_LAST_UPDATED TEXT,
                 $COLUMN_MANUAL_COMMISSION INTEGER,
                 $COLUMN_MANUAL_CLICKS INTEGER,
-                $COLUMN_MANUAL_ORDERS INTEGER
+                $COLUMN_MANUAL_ORDERS INTEGER,
+                $COLUMN_VIDEO_COUNT INTEGER
             )
         """.trimIndent()
         db.execSQL(createAccountsTable)
@@ -77,11 +79,10 @@ class AccountDatabaseHelper(context: Context) :
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         try {
             db.execSQL("ALTER TABLE $TABLE_ACCOUNTS ADD COLUMN $COLUMN_REGION TEXT DEFAULT 'VN'")
-        } catch (e: Exception) {
-            db.execSQL("DROP TABLE IF EXISTS $TABLE_DAILY_REPORTS")
-            db.execSQL("DROP TABLE IF EXISTS $TABLE_ACCOUNTS")
-            onCreate(db)
-        }
+        } catch (_: Exception) {}
+        try {
+            db.execSQL("ALTER TABLE $TABLE_ACCOUNTS ADD COLUMN $COLUMN_VIDEO_COUNT INTEGER")
+        } catch (_: Exception) {}
     }
 
     fun getAllAccounts(): List<ShopeeAccount> {
@@ -104,6 +105,12 @@ class AccountDatabaseHelper(context: Context) :
                 val authTypeStr = cursor.getString(cursor.getColumnIndexOrThrow(COLUMN_AUTH_TYPE)) ?: AuthType.COOKIE.name
                 val status = cursor.getString(cursor.getColumnIndexOrThrow(COLUMN_STATUS)) ?: "Hoạt động"
                 val lastUpdated = cursor.getString(cursor.getColumnIndexOrThrow(COLUMN_LAST_UPDATED)) ?: ""
+                val videoCount: Int? = try {
+                    val vcIdx = cursor.getColumnIndex(COLUMN_VIDEO_COUNT)
+                    if (vcIdx >= 0 && !cursor.isNull(vcIdx)) cursor.getInt(vcIdx) else null
+                } catch (_: Exception) {
+                    null
+                }
 
                 val region = try { ShopeeRegion.valueOf(regionStr) } catch (e: Exception) { ShopeeRegion.VN }
                 val authType = try { AuthType.valueOf(authTypeStr) } catch (e: Exception) { AuthType.COOKIE }
@@ -118,7 +125,8 @@ class AccountDatabaseHelper(context: Context) :
                         appSecret = appSecret,
                         authType = authType,
                         status = status,
-                        lastUpdated = lastUpdated
+                        lastUpdated = lastUpdated,
+                        videoCount = videoCount
                     )
                 )
             } while (cursor.moveToNext())
@@ -215,6 +223,14 @@ class AccountDatabaseHelper(context: Context) :
             put(COLUMN_LAST_UPDATED, account.lastUpdated)
         }
         db.update(TABLE_ACCOUNTS, values, "$COLUMN_ID = ?", arrayOf(account.id.toString()))
+    }
+
+    fun updateAccountVideoCount(accountId: Long, videoCount: Int) {
+        val db = writableDatabase
+        val values = ContentValues().apply {
+            put(COLUMN_VIDEO_COUNT, videoCount)
+        }
+        db.update(TABLE_ACCOUNTS, values, "$COLUMN_ID = ?", arrayOf(accountId.toString()))
     }
 
     fun deleteAccount(accountId: Long) {

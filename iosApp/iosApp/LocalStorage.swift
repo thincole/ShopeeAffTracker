@@ -83,8 +83,21 @@ actor LocalStorage {
 
     func updateAccount(_ account: ShopeeAccount) {
         if let index = store.accounts.firstIndex(where: { $0.id == account.id }) {
-            store.accounts[index] = account
+            var updated = account
+            if updated.videoCount == nil {
+                updated.videoCount = store.accounts[index].videoCount
+            }
+            store.accounts[index] = updated
             persist()
+        }
+    }
+
+    func updateAccountVideoCount(accountId: Int64, videoCount: Int) {
+        if let index = store.accounts.firstIndex(where: { $0.id == accountId }) {
+            if store.accounts[index].videoCount != videoCount {
+                store.accounts[index].videoCount = videoCount
+                persist()
+            }
         }
     }
 
