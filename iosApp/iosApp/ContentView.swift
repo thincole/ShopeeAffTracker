@@ -276,29 +276,63 @@ struct ContentView: View {
     }
 
     private var dateSelectorCard: some View {
-        HStack {
+        let canGoNext = viewModel.canShiftDateForward
+
+        return HStack(spacing: 8) {
             HStack(spacing: 4) {
                 Text("Kỳ:")
-                    .font(.system(size: 16, weight: .bold))
+                    .font(.system(size: 15, weight: .bold))
                     .foregroundColor(AppTheme.textPrimaryDark)
 
                 Text(viewModel.selectedReportDate)
-                    .font(.system(size: 16, weight: .bold))
+                    .font(.system(size: 15, weight: .bold))
                     .foregroundColor(AppTheme.textPrimaryDark)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                    .minimumScaleFactor(0.65)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
-            Spacer()
+            HStack(spacing: 6) {
+                Button(action: { viewModel.shiftSelectedDate(byDays: -1) }) {
+                    Text("Trước")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundColor(AppTheme.textPrimaryDark)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Color.white)
+                        .cornerRadius(10)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10)
+                                .stroke(AppTheme.cardBorderYellow, lineWidth: 1)
+                        )
+                }
 
-            Button("Đổi") {
-                activeSheet = .datePicker
+                Button(action: { viewModel.shiftSelectedDate(byDays: 1) }) {
+                    Text("Sau")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundColor(canGoNext ? AppTheme.textPrimaryDark : AppTheme.textSecondaryGray.opacity(0.45))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Color.white.opacity(canGoNext ? 1.0 : 0.6))
+                        .cornerRadius(10)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10)
+                                .stroke(AppTheme.cardBorderYellow.opacity(canGoNext ? 1.0 : 0.5), lineWidth: 1)
+                        )
+                }
+                .disabled(!canGoNext)
+
+                Button("Đổi") {
+                    activeSheet = .datePicker
+                }
+                .font(.system(size: 15, weight: .bold))
+                .foregroundColor(AppTheme.shopeeRed)
+                .padding(.leading, 4)
             }
-            .font(.system(size: 16, weight: .bold))
-            .foregroundColor(AppTheme.shopeeRed)
+            .fixedSize(horizontal: true, vertical: false)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 14)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
         .background(AppTheme.cardBackgroundLightYellow)
         .cornerRadius(16)
         .overlay(

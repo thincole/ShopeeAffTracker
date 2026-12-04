@@ -75,6 +75,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val apiService = ShopeeApiService()
     private val _uiState = MutableStateFlow(MainUiState())
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
+    private var refreshJob: kotlinx.coroutines.Job? = null
 
     init {
         val dbHelper = AccountDatabaseHelper(application)
@@ -136,20 +137,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshData() {
-        viewModelScope.launch {
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch {
+            val targetDate = _uiState.value.selectedReportDate
+            val targetMode = _uiState.value.reportMode
+            val targetMarket = _uiState.value.selectedMarketFilter
+
             _uiState.update { it.copy(isLoading = true) }
             try {
                 val report = repository.getSummaryReport(
-                    reportDate = _uiState.value.selectedReportDate,
-                    mode = _uiState.value.reportMode,
-                    marketFilter = _uiState.value.selectedMarketFilter
+                    reportDate = targetDate,
+                    mode = targetMode,
+                    marketFilter = targetMarket
                 )
-                _uiState.update {
-                    it.copy(
-                        summaryReport = report,
-                        isLoading = false
-                    )
+                if (_uiState.value.selectedReportDate == targetDate &&
+                    _uiState.value.selectedMarketFilter == targetMarket
+                ) {
+                    _uiState.update {
+                        it.copy(
+                            summaryReport = report,
+                            isLoading = false
+                        )
+                    }
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
@@ -168,6 +180,57 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setSelectedDate(date: String) {
         _uiState.update { it.copy(selectedReportDate = date, showDatePickerDialog = false) }
         refreshData()
+    }
+
+    fun canShiftDateForward(dateStr: String): Boolean {
+        val vnTz = TimeZone.getTimeZone("Asia/Ho_Chi_Minh")
+        val anchor = parseAnchorCalendar(dateStr, vnTz)
+        val today = Calendar.getInstance(vnTz).apply {
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        return anchor.before(today)
+    }
+
+    fun shiftSelectedDate(deltaDays: Int) {
+        val vnTz = TimeZone.getTimeZone("Asia/Ho_Chi_Minh")
+        val anchor = parseAnchorCalendar(_uiState.value.selectedReportDate, vnTz)
+        anchor.add(Calendar.DAY_OF_YEAR, deltaDays)
+
+        val today = Calendar.getInstance(vnTz).apply {
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        if (deltaDays > 0 && anchor.after(today)) {
+            return
+        }
+
+        val fmt = SimpleDateFormat("dd-MM-yyyy", Locale.US).apply { timeZone = vnTz }
+        setSelectedDate(fmt.format(anchor.time))
+    }
+
+    private fun parseAnchorCalendar(dateStr: String, tz: TimeZone): Calendar {
+        val fmt = SimpleDateFormat("dd-MM-yyyy", Locale.US).apply { timeZone = tz }
+        val cal = Calendar.getInstance(tz)
+        try {
+            val raw = if (dateStr.contains("~")) {
+                dateStr.split("~").getOrNull(1)?.trim() ?: dateStr.trim()
+            } else {
+                dateStr.trim()
+            }
+            val parsed = fmt.parse(raw)
+            if (parsed != null) cal.time = parsed
+        } catch (_: Exception) {
+        }
+        cal.set(Calendar.HOUR_OF_DAY, 0)
+        cal.set(Calendar.MINUTE, 0)
+        cal.set(Calendar.SECOND, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+        return cal
     }
 
     fun openAccountHistoryDialog(account: ShopeeAccount) {

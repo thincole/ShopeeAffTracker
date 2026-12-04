@@ -48,6 +48,12 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
+
+private data class QuickMonthOption(
+    val label: String,
+    val rangeStr: String
+)
 
 @Composable
 fun SelectDateDialog(
@@ -55,15 +61,55 @@ fun SelectDateDialog(
     onDismiss: () -> Unit,
     onDateSelected: (String) -> Unit
 ) {
+    val vnTz = remember { TimeZone.getTimeZone("Asia/Ho_Chi_Minh") }
+
+    val quickMonthOptions = remember {
+        val now = Calendar.getInstance(vnTz)
+        val curYear = now.get(Calendar.YEAR)
+        val curMonth = now.get(Calendar.MONTH) + 1
+        val curDay = now.get(Calendar.DAY_OF_MONTH)
+        val curRange = String.format(
+            Locale.US,
+            "01-%02d-%04d ~ %02d-%02d-%04d",
+            curMonth, curYear, curDay, curMonth, curYear
+        )
+
+        val list = mutableListOf(QuickMonthOption("Tháng Này", curRange))
+        for (offset in 1..2) {
+            val cal = Calendar.getInstance(vnTz).apply {
+                set(Calendar.DAY_OF_MONTH, 1)
+                add(Calendar.MONTH, -offset)
+            }
+            val y = cal.get(Calendar.YEAR)
+            val m = cal.get(Calendar.MONTH) + 1
+            val lastDay = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
+            val label = String.format(Locale.US, "Tháng %02d/%04d", m, y)
+            val rangeStr = String.format(
+                Locale.US,
+                "01-%02d-%04d ~ %02d-%02d-%04d",
+                m, y, lastDay, m, y
+            )
+            list.add(QuickMonthOption(label, rangeStr))
+        }
+        list
+    }
+
+    val highlightedMonthIndex = remember(currentDate, quickMonthOptions) {
+        val trimmed = currentDate.trim()
+        val matched = quickMonthOptions.indexOfFirst { it.rangeStr == trimmed }
+        if (matched >= 0) matched else 0
+    }
+
     val calendar = remember {
-        Calendar.getInstance().apply {
+        Calendar.getInstance(vnTz).apply {
             try {
                 val inputStr = if (currentDate.contains("~")) {
                     currentDate.split("~")[1].trim()
                 } else {
                     currentDate.trim()
                 }
-                val parsed = SimpleDateFormat("dd-MM-yyyy", Locale.getDefault()).parse(inputStr)
+                val fmt = SimpleDateFormat("dd-MM-yyyy", Locale.US).apply { timeZone = vnTz }
+                val parsed = fmt.parse(inputStr)
                 if (parsed != null) time = parsed
             } catch (e: Exception) {
                 time = Date()
@@ -74,6 +120,8 @@ fun SelectDateDialog(
     var displayedMonth by remember { mutableStateOf(calendar.get(Calendar.MONTH)) }
     var displayedYear by remember { mutableStateOf(calendar.get(Calendar.YEAR)) }
     var selectedDay by remember { mutableStateOf(calendar.get(Calendar.DAY_OF_MONTH)) }
+    var selectedMonth by remember { mutableStateOf(calendar.get(Calendar.MONTH)) }
+    var selectedYear by remember { mutableStateOf(calendar.get(Calendar.YEAR)) }
     var manualInput by remember { mutableStateOf(currentDate) }
 
     AlertDialog(
@@ -85,31 +133,39 @@ fun SelectDateDialog(
                     fontWeight = FontWeight.Bold,
                     fontSize = 18.sp
                 )
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
-                // Quick Whole Month Selector Button
-                Button(
-                    onClick = {
-                        val now = Calendar.getInstance()
-                        val currentMonthStr = String.format(Locale.getDefault(), "%02d", now.get(Calendar.MONTH) + 1)
-                        val currentYearStr = now.get(Calendar.YEAR).toString()
-                        val todayDayStr = String.format(Locale.getDefault(), "%02d", now.get(Calendar.DAY_OF_MONTH))
-
-                        val monthRangeStr = "01-$currentMonthStr-$currentYearStr ~ $todayDayStr-$currentMonthStr-$currentYearStr"
-                        onDateSelected(monthRangeStr)
-                    },
+                // Quick Month Tabs: Tháng Này | Tháng trước | 2 tháng trước
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(42.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = ShopeeOrange)
+                        .height(42.dp)
+                        .clip(RoundedCornerShape(21.dp))
+                        .background(Color(0xFFE8E8EC))
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    Text(
-                        text = "📅 Chọn Cả Tháng (Từ ngày 01 đến nay)",
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        fontSize = 13.sp
-                    )
+                    quickMonthOptions.forEachIndexed { index, option ->
+                        val isHighlighted = highlightedMonthIndex == index
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(if (isHighlighted) ShopeeOrange else Color.Transparent)
+                                .clickable { onDateSelected(option.rangeStr) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = option.label,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                softWrap = false,
+                                color = if (isHighlighted) Color.White else TextSecondaryGray
+                            )
+                        }
+                    }
                 }
             }
         },
@@ -220,8 +276,8 @@ fun SelectDateDialog(
                             if (cellIndex >= offset && dayCounter <= maxDaysInMonth) {
                                 val dayNum = dayCounter
                                 val isSelected = (dayNum == selectedDay &&
-                                        displayedMonth == calendar.get(Calendar.MONTH) &&
-                                        displayedYear == calendar.get(Calendar.YEAR))
+                                        displayedMonth == selectedMonth &&
+                                        displayedYear == selectedYear)
 
                                 Box(
                                     modifier = Modifier
@@ -231,8 +287,10 @@ fun SelectDateDialog(
                                         .background(if (isSelected) ShopeeOrange else Color.Transparent)
                                         .clickable {
                                             selectedDay = dayNum
-                                            val monthStr = String.format(Locale.getDefault(), "%02d", displayedMonth + 1)
-                                            val dayStr = String.format(Locale.getDefault(), "%02d", dayNum)
+                                            selectedMonth = displayedMonth
+                                            selectedYear = displayedYear
+                                            val monthStr = String.format(Locale.US, "%02d", displayedMonth + 1)
+                                            val dayStr = String.format(Locale.US, "%02d", dayNum)
                                             manualInput = "$dayStr-$monthStr-$displayedYear"
                                         },
                                     contentAlignment = Alignment.Center

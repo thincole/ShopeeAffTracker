@@ -229,6 +229,9 @@ fun HomeScreen(viewModel: MainViewModel) {
             item {
                 DateSelectorCard(
                     reportDate = uiState.selectedReportDate,
+                    canShiftForward = viewModel.canShiftDateForward(uiState.selectedReportDate),
+                    onPrevDay = { viewModel.shiftSelectedDate(-1) },
+                    onNextDay = { viewModel.shiftSelectedDate(1) },
                     onChangeDate = { viewModel.showDatePickerDialog(true) }
                 )
             }
@@ -482,8 +485,12 @@ private fun MarketFilterBar(
 @Composable
 private fun DateSelectorCard(
     reportDate: String,
+    canShiftForward: Boolean,
+    onPrevDay: () -> Unit,
+    onNextDay: () -> Unit,
     onChangeDate: () -> Unit
 ) {
+    val isRange = reportDate.contains("~")
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -500,32 +507,72 @@ private fun DateSelectorCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "Kỳ: $reportDate",
+                fontWeight = FontWeight.Bold,
+                fontSize = if (isRange) 12.sp else 15.sp,
+                color = TextPrimaryDark,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color.White)
+                        .border(1.dp, CardBorderYellow, RoundedCornerShape(10.dp))
+                        .clickable { onPrevDay() }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Trước",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        color = TextPrimaryDark
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color.White.copy(alpha = if (canShiftForward) 1f else 0.6f))
+                        .border(
+                            1.dp,
+                            CardBorderYellow.copy(alpha = if (canShiftForward) 1f else 0.5f),
+                            RoundedCornerShape(10.dp)
+                        )
+                        .clickable(enabled = canShiftForward) { onNextDay() }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Sau",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        color = if (canShiftForward) TextPrimaryDark else TextSecondaryGray.copy(alpha = 0.45f)
+                    )
+                }
+
                 Text(
-                    text = "Kỳ:  ",
+                    text = "Đổi",
                     fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp,
-                    color = TextPrimaryDark
-                )
-                Text(
-                    text = reportDate,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp,
-                    color = TextPrimaryDark
+                    fontSize = 15.sp,
+                    color = ShopeeRed,
+                    modifier = Modifier
+                        .padding(start = 4.dp)
+                        .clickable { onChangeDate() }
                 )
             }
-
-            Text(
-                text = "Đổi",
-                fontWeight = FontWeight.Bold,
-                fontSize = 16.sp,
-                color = ShopeeRed,
-                modifier = Modifier.clickable { onChangeDate() }
-            )
         }
     }
 }

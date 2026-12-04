@@ -15,6 +15,54 @@ struct DatePickerSheet: View {
     private let daysOfWeek = ["T2", "T3", "T4", "T5", "T6", "T7", "CN"]
     private let gridColumns = Array(repeating: GridItem(.flexible(), spacing: 4), count: 7)
 
+    private struct QuickMonthOption: Identifiable {
+        let id: Int
+        let label: String
+        let rangeStr: String
+    }
+
+    private var quickMonthOptions: [QuickMonthOption] {
+        let cal = AppFormatters.vnCalendar
+        let now = Date()
+        let nowComps = cal.dateComponents([.year, .month, .day], from: now)
+        let curYear = nowComps.year ?? 2026
+        let curMonth = nowComps.month ?? 1
+        let curDay = nowComps.day ?? 1
+
+        var options: [QuickMonthOption] = []
+
+        // 0: Tháng Này (01 -> hôm nay)
+        let curRange = String(format: "01-%02d-%04d ~ %02d-%02d-%04d", curMonth, curYear, curDay, curMonth, curYear)
+        options.append(QuickMonthOption(id: 0, label: "Tháng Này", rangeStr: curRange))
+
+        // 1 & 2: 2 tháng trước đó (trọn tháng 01 -> cuối tháng)
+        for offset in 1...2 {
+            var firstOfCur = DateComponents()
+            firstOfCur.year = curYear
+            firstOfCur.month = curMonth
+            firstOfCur.day = 1
+            let baseDate = cal.date(from: firstOfCur) ?? now
+            let targetDate = cal.date(byAdding: .month, value: -offset, to: baseDate) ?? baseDate
+            let comps = cal.dateComponents([.year, .month], from: targetDate)
+            let y = comps.year ?? curYear
+            let m = comps.month ?? curMonth
+            let lastDay = cal.range(of: .day, in: .month, for: targetDate)?.count ?? 28
+            let label = String(format: "Tháng %02d/%04d", m, y)
+            let rangeStr = String(format: "01-%02d-%04d ~ %02d-%02d-%04d", m, y, lastDay, m, y)
+            options.append(QuickMonthOption(id: offset, label: label, rangeStr: rangeStr))
+        }
+
+        return options
+    }
+
+    private var highlightedMonthIndex: Int {
+        let trimmed = currentDate.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let matched = quickMonthOptions.first(where: { $0.rangeStr == trimmed }) {
+            return matched.id
+        }
+        return 0
+    }
+
     init(
         currentDate: String,
         onDismiss: @escaping () -> Void,
@@ -53,15 +101,26 @@ struct DatePickerSheet: View {
         NavigationView {
             ScrollView {
                 VStack(spacing: 16) {
-                    Button(action: selectWholeCurrentMonth) {
-                        Text("📅 Chọn Cả Tháng (Từ ngày 01 đến nay)")
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundColor(.white)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 44)
-                            .background(AppTheme.shopeeOrange)
-                            .cornerRadius(12)
+                    // Quick Month Tabs: Tháng Này | Tháng trước | 2 tháng trước
+                    HStack(spacing: 4) {
+                        ForEach(quickMonthOptions) { option in
+                            let isHighlighted = highlightedMonthIndex == option.id
+                            Button(action: { onDateSelected(option.rangeStr) }) {
+                                Text(option.label)
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundColor(isHighlighted ? .white : AppTheme.textSecondaryGray)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 36)
+                                    .background(isHighlighted ? AppTheme.shopeeOrange : Color.clear)
+                                    .cornerRadius(18)
+                            }
+                        }
                     }
+                    .padding(4)
+                    .background(AppTheme.pillUnselected)
+                    .cornerRadius(22)
 
                     Divider()
 
@@ -161,16 +220,6 @@ struct DatePickerSheet: View {
             }
         }
         .navigationViewStyle(.stack)
-    }
-
-    private func selectWholeCurrentMonth() {
-        let cal = AppFormatters.vnCalendar
-        let comps = cal.dateComponents([.year, .month, .day], from: Date())
-        let year = comps.year ?? 2026
-        let month = comps.month ?? 1
-        let day = comps.day ?? 1
-        let rangeStr = String(format: "01-%02d-%04d ~ %02d-%02d-%04d", month, year, day, month, year)
-        onDateSelected(rangeStr)
     }
 
     private func previousMonth() {

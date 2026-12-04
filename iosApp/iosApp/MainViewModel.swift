@@ -36,6 +36,7 @@ final class MainViewModel: ObservableObject {
     private let repository: ShopeeRepository
     private let apiService: ShopeeApiService
     private var toastTask: Task<Void, Never>? = nil
+    private var refreshTask: Task<Void, Never>? = nil
 
     init() {
         self.apiService = ShopeeApiService()
@@ -72,8 +73,46 @@ final class MainViewModel: ObservableObject {
         refreshData()
     }
 
+    var canShiftDateForward: Bool {
+        let cal = AppFormatters.vnCalendar
+        let anchor = parsedAnchorDate(from: selectedReportDate)
+        let anchorStart = cal.startOfDay(for: anchor)
+        let todayStart = cal.startOfDay(for: Date())
+        return anchorStart < todayStart
+    }
+
+    func shiftSelectedDate(byDays delta: Int) {
+        let cal = AppFormatters.vnCalendar
+        let anchor = parsedAnchorDate(from: selectedReportDate)
+        guard let target = cal.date(byAdding: .day, value: delta, to: anchor) else { return }
+
+        let targetStart = cal.startOfDay(for: target)
+        let todayStart = cal.startOfDay(for: Date())
+        if delta > 0 && targetStart > todayStart {
+            return
+        }
+
+        let formatted = AppFormatters.makeDateFormatter("dd-MM-yyyy").string(from: targetStart)
+        selectedReportDate = formatted
+        refreshData()
+    }
+
+    private func parsedAnchorDate(from dateStr: String) -> Date {
+        let formatter = AppFormatters.makeDateFormatter("dd-MM-yyyy")
+        if dateStr.contains("~") {
+            let parts = dateStr.components(separatedBy: "~")
+            let tail = parts.count >= 2 ? parts[1].trimmingCharacters(in: .whitespacesAndNewlines) : dateStr
+            if let d = formatter.date(from: tail) { return d }
+        }
+        if let d = formatter.date(from: dateStr.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            return d
+        }
+        return Date()
+    }
+
     func refreshData() {
-        Task {
+        refreshTask?.cancel()
+        refreshTask = Task {
             await refreshDataAsync()
         }
     }
@@ -85,13 +124,22 @@ final class MainViewModel: ObservableObject {
     }
 
     func refreshDataAsync() async {
+        let targetDate = selectedReportDate
+        let targetMode = reportMode
+        let targetMarket = selectedMarketFilter
+
         isLoading = true
         await loadAccounts()
         let report = await repository.getSummaryReport(
-            reportDate: selectedReportDate,
-            mode: reportMode,
-            marketFilter: selectedMarketFilter
+            reportDate: targetDate,
+            mode: targetMode,
+            marketFilter: targetMarket
         )
+        guard !Task.isCancelled,
+              selectedReportDate == targetDate,
+              selectedMarketFilter == targetMarket else {
+            return
+        }
         summaryReport = report
         isLoading = false
     }
