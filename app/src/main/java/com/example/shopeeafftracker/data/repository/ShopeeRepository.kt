@@ -92,8 +92,8 @@ class ShopeeRepository(
         val accounts = if (marketFilter != null) allAccounts.filter { it.region == marketFilter } else allAccounts
         val details = mutableListOf<AccountCommissionDetail>()
 
-        // Process accounts in parallel chunks of 10 to handle large lists safely
-        val chunkedAccounts = accounts.chunked(10)
+        // Process accounts in parallel chunks of 6 to avoid throttling creator APIs
+        val chunkedAccounts = accounts.chunked(6)
         for (chunk in chunkedAccounts) {
             val deferreds = chunk.map { account ->
                 async {

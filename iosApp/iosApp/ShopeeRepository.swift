@@ -54,7 +54,7 @@ final class ShopeeRepository: @unchecked Sendable {
         }
 
         var allDetails: [AccountCommissionDetail] = []
-        let chunkSize = 10
+        let chunkSize = 6
 
         var startIndex = 0
         while startIndex < accounts.count {

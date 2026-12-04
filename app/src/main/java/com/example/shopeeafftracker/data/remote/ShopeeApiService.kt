@@ -6,22 +6,34 @@ import com.example.shopeeafftracker.data.model.ShopeeAccount
 import com.example.shopeeafftracker.data.model.ShopeeRegion
 import com.google.gson.JsonParser
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 class ShopeeApiService {
 
     private val client = OkHttpClient.Builder()
+        .dispatcher(Dispatcher().apply {
+            maxRequests = 48
+            maxRequestsPerHost = 12
+        })
         .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
+
+    private val closedMonthVideoCache = ConcurrentHashMap<String, Int>()
 
     suspend fun fetchUserProfile(cookieStr: String, region: ShopeeRegion = ShopeeRegion.VN): String? = withContext(Dispatchers.IO) {
         try {
@@ -63,52 +75,124 @@ class ShopeeApiService {
         if (cookie.isBlank()) return@withContext null
 
         val region = account.region
-        val creatorBase = "https://${region.creatorDomain}"
+        val identity = extractCookieIdentity(cookie)
+        val (currentDay, monthEnds) = recentMonthEndDates(region, 24)
 
-        // Tier 1: Creator Center Video Manager (total posted videos on channel)
-        val publishUrls = listOf(
-            "$creatorBase/publish/pc/api/video/list?page=1&pageSize=1&order=desc&orderBy=publishTime",
-            "$creatorBase/publish/pc/api/video/list?page=1&pageSize=1&order=0&orderBy=0"
-        )
-        for (url in publishUrls) {
-            val count = fetchCreatorVideoTotal(
-                url = url,
-                cookie = cookie,
-                region = region,
-                referer = "$creatorBase/video-upload/manage"
-            )
-            if (count != null) return@withContext count
+        var total = 0
+        var zeroStreak = 0
+        val batchSize = 4
+        var idx = 0
+
+        while (idx < monthEnds.size) {
+            val batchEnd = minOf(idx + batchSize, monthEnds.size)
+            val batchOffsets = (idx until batchEnd).toList()
+
+            val batchResults = coroutineScope {
+                batchOffsets.map { monthOffset ->
+                    val endDate = monthEnds[monthOffset]
+                    val canCache = (monthOffset >= 2) || (monthOffset == 1 && currentDay >= 3)
+                    val cacheKey = "${region.code}|$identity|$endDate"
+
+                    async {
+                        if (canCache) {
+                            val cached = closedMonthVideoCache[cacheKey]
+                            if (cached != null) return@async monthOffset to cached
+                        }
+                        val fetched = fetchMonthlyVideoCountWithRetry(endDate, cookie, region)
+                        if (fetched != null && canCache) {
+                            closedMonthVideoCache[cacheKey] = fetched
+                        }
+                        monthOffset to fetched
+                    }
+                }.awaitAll().sortedBy { it.first }
+            }
+
+            for ((_, count) in batchResults) {
+                if (count == null) {
+                    // Abort on error so cached count is never overwritten with a partial sum
+                    return@withContext null
+                }
+                total += count
+                if (count == 0) {
+                    zeroStreak += 1
+                    val stopThreshold = if (total > 0) 3 else 6
+                    if (zeroStreak >= stopThreshold) {
+                        return@withContext total
+                    }
+                } else {
+                    zeroStreak = 0
+                }
+            }
+
+            idx = batchEnd
         }
 
-        // Tier 2 fallback: Creator Center Video Insight list (last 30d)
-        val cal = Calendar.getInstance(TimeZone.getTimeZone("Asia/Ho_Chi_Minh"))
-        cal.add(Calendar.DAY_OF_YEAR, -1)
-        val endDateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
-            timeZone = TimeZone.getTimeZone("Asia/Ho_Chi_Minh")
-        }
-        val endDate = endDateFmt.format(cal.time)
-        val insightUrl = "$creatorBase/supply/api/sellercenter/video/v2/videolist?page=1&pageSize=1&name=&orderBy=&sort=&timeDim=30d&endDate=$endDate"
-        fetchCreatorVideoTotal(
-            url = insightUrl,
-            cookie = cookie,
-            region = region,
-            referer = "$creatorBase/insight/video/list"
-        )
+        total
     }
 
-    private fun fetchCreatorVideoTotal(
-        url: String,
+    private fun extractCookieIdentity(cookie: String): String {
+        for (part in cookie.split(';')) {
+            val trimmed = part.trim()
+            if (trimmed.startsWith("SPC_U=")) {
+                val uid = trimmed.substringAfter("SPC_U=").trim()
+                if (uid.isNotEmpty()) return "u_$uid"
+            }
+        }
+        return "h_${cookie.length}_${cookie.take(24)}_${cookie.takeLast(24)}"
+    }
+
+    private fun recentMonthEndDates(region: ShopeeRegion, count: Int): Pair<Int, List<String>> {
+        val tz = TimeZone.getTimeZone("GMT${region.timezoneOffset}")
+        val cal = Calendar.getInstance(tz)
+        val currentDay = cal.get(Calendar.DAY_OF_MONTH)
+        var year = cal.get(Calendar.YEAR)
+        var month = cal.get(Calendar.MONTH) // 0-based
+
+        val dates = ArrayList<String>(count)
+        for (i in 0 until count) {
+            val monthCal = Calendar.getInstance(tz).apply {
+                set(Calendar.YEAR, year)
+                set(Calendar.MONTH, month)
+                set(Calendar.DAY_OF_MONTH, 1)
+            }
+            val lastDay = monthCal.getActualMaximum(Calendar.DAY_OF_MONTH)
+            dates.add(String.format(Locale.US, "%04d-%02d-%02d", year, month + 1, lastDay))
+
+            month -= 1
+            if (month < 0) {
+                month = 11
+                year -= 1
+            }
+        }
+
+        return currentDay to dates
+    }
+
+    private suspend fun fetchMonthlyVideoCountWithRetry(
+        endDate: String,
         cookie: String,
-        region: ShopeeRegion,
-        referer: String
+        region: ShopeeRegion
+    ): Int? {
+        val first = fetchCreatorMonthlyVideoTotal(endDate, cookie, region)
+        if (first != null) return first
+        delay(250L)
+        return fetchCreatorMonthlyVideoTotal(endDate, cookie, region)
+    }
+
+    private fun fetchCreatorMonthlyVideoTotal(
+        endDate: String,
+        cookie: String,
+        region: ShopeeRegion
     ): Int? {
         return try {
+            val creatorBase = "https://${region.creatorDomain}"
+            val url = "$creatorBase/supply/api/sellercenter/video/v2/videolist?page=1&pageSize=1&name=&orderBy=&sort=&timeDim=1m&endDate=$endDate"
             val request = Request.Builder()
                 .url(url)
                 .addHeader("Cookie", cookie)
                 .addHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36")
-                .addHeader("Referer", referer)
-                .addHeader("Origin", "https://${region.creatorDomain}")
+                .addHeader("Referer", "$creatorBase/insight/video/list")
+                .addHeader("Origin", creatorBase)
                 .addHeader("language", region.languageCode)
                 .addHeader("x-region", region.code.lowercase(Locale.US))
                 .addHeader("x-region-domain", region.domainSuffix)
@@ -127,42 +211,12 @@ class ShopeeApiService {
             }
 
             val data = root.getAsJsonObject("data")
-            extractTotalVideoCount(data)
+            if (!data.has("total") || data.get("total").isJsonNull) return null
+            val total = data.get("total").asString.toIntOrNull()
+            if (total != null && total >= 0) total else null
         } catch (_: Exception) {
             null
         }
-    }
-
-    private fun extractTotalVideoCount(data: com.google.gson.JsonObject): Int? {
-        val directKeys = listOf(
-            "total", "totalCount", "total_count",
-            "videoCount", "video_count", "postCount", "post_count", "count"
-        )
-        for (key in directKeys) {
-            if (data.has(key) && !data.get(key).isJsonNull) {
-                val parsed = data.get(key).asString.toIntOrNull()
-                if (parsed != null && parsed >= 0) return parsed
-            }
-        }
-        val nestedKeys = listOf("page", "pagination", "pageInfo", "page_info")
-        for (container in nestedKeys) {
-            if (data.has(container) && data.get(container).isJsonObject) {
-                val obj = data.getAsJsonObject(container)
-                for (key in directKeys) {
-                    if (obj.has(key) && !obj.get(key).isJsonNull) {
-                        val parsed = obj.get(key).asString.toIntOrNull()
-                        if (parsed != null && parsed >= 0) return parsed
-                    }
-                }
-            }
-        }
-        if (data.has("list") && data.get("list").isJsonArray) {
-            return data.getAsJsonArray("list").size()
-        }
-        if (data.has("videoList") && data.get("videoList").isJsonArray) {
-            return data.getAsJsonArray("videoList").size()
-        }
-        return null
     }
 
     suspend fun fetchAccountCommission(

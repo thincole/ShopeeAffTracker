@@ -5,11 +5,14 @@ final class ShopeeApiService: @unchecked Sendable {
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
 
     private let session: URLSession
+    private let cacheLock = NSLock()
+    private var closedMonthVideoCache: [String: Int] = [:]
 
     init() {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 12
-        config.timeoutIntervalForResource = 25
+        config.timeoutIntervalForResource = 40
+        config.httpMaximumConnectionsPerHost = 8
         config.httpShouldSetCookies = false
         config.httpCookieAcceptPolicy = .never
         config.httpCookieStorage = nil
@@ -60,43 +63,152 @@ final class ShopeeApiService: @unchecked Sendable {
         guard !cookie.isEmpty else { return nil }
 
         let region = account.region
-        let creatorBase = "https://\(region.creatorDomain)"
+        let identity = extractCookieIdentity(cookie)
+        let (currentDay, monthEnds) = recentMonthEndDates(for: region, count: 24)
 
-        // Tier 1: Creator Center Video Manager (total posted videos on channel)
-        let publishUrls = [
-            "\(creatorBase)/publish/pc/api/video/list?page=1&pageSize=1&order=desc&orderBy=publishTime",
-            "\(creatorBase)/publish/pc/api/video/list?page=1&pageSize=1&order=0&orderBy=0"
-        ]
-        for urlStr in publishUrls {
-            if let count = await fetchCreatorVideoTotal(
-                urlStr: urlStr,
-                cookie: cookie,
-                region: region,
-                referer: "\(creatorBase)/video-upload/manage"
-            ) {
-                return count
+        var total = 0
+        var zeroStreak = 0
+        let batchSize = 4
+        var idx = 0
+
+        while idx < monthEnds.count {
+            let batchEnd = min(idx + batchSize, monthEnds.count)
+            let batchOffsets = Array(idx..<batchEnd)
+
+            let batchResults = await withTaskGroup(of: (Int, Int?).self) { group -> [(Int, Int?)] in
+                for monthOffset in batchOffsets {
+                    let endDate = monthEnds[monthOffset]
+                    let canCache = (monthOffset >= 2) || (monthOffset == 1 && currentDay >= 3)
+                    let cacheKey = "\(region.code)|\(identity)|\(endDate)"
+
+                    group.addTask {
+                        if canCache, let cached = self.cachedMonthCount(for: cacheKey) {
+                            return (monthOffset, cached)
+                        }
+                        let fetched = await self.fetchMonthlyVideoCountWithRetry(
+                            endDate: endDate,
+                            cookie: cookie,
+                            region: region
+                        )
+                        if let val = fetched, canCache {
+                            self.storeCachedMonthCount(val, for: cacheKey)
+                        }
+                        return (monthOffset, fetched)
+                    }
+                }
+
+                var collected: [(Int, Int?)] = []
+                for await pair in group {
+                    collected.append(pair)
+                }
+                return collected.sorted { $0.0 < $1.0 }
+            }
+
+            for (_, maybeCount) in batchResults {
+                guard let count = maybeCount else {
+                    // Abort on error so we never overwrite cached count with a partial sum
+                    return nil
+                }
+                total += count
+                if count == 0 {
+                    zeroStreak += 1
+                    let stopThreshold = total > 0 ? 3 : 6
+                    if zeroStreak >= stopThreshold {
+                        return total
+                    }
+                } else {
+                    zeroStreak = 0
+                }
+            }
+
+            idx = batchEnd
+        }
+
+        return total
+    }
+
+    private func cachedMonthCount(for key: String) -> Int? {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        return closedMonthVideoCache[key]
+    }
+
+    private func storeCachedMonthCount(_ value: Int, for key: String) {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        closedMonthVideoCache[key] = value
+    }
+
+    private func extractCookieIdentity(_ cookie: String) -> String {
+        for part in cookie.split(separator: ";") {
+            let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix("SPC_U=") {
+                let uid = String(trimmed.dropFirst("SPC_U=".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !uid.isEmpty {
+                    return "u_\(uid)"
+                }
+            }
+        }
+        return "h_\(cookie.count)_\(cookie.prefix(24))_\(cookie.suffix(24))"
+    }
+
+    private func recentMonthEndDates(for region: ShopeeRegion, count: Int) -> (Int, [String]) {
+        let tzSeconds = (region == .ph || region == .my) ? 8 * 3600 : 7 * 3600
+        let tz = TimeZone(secondsFromGMT: tzSeconds) ?? AppFormatters.vnTimeZone
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = tz
+
+        let comps = cal.dateComponents([.year, .month, .day], from: Date())
+        var year = comps.year ?? 2026
+        var month = comps.month ?? 1
+        let day = comps.day ?? 1
+
+        var dates: [String] = []
+        dates.reserveCapacity(count)
+
+        for _ in 0..<count {
+            var firstComps = DateComponents()
+            firstComps.year = year
+            firstComps.month = month
+            firstComps.day = 1
+            let lastDay: Int
+            if let firstDate = cal.date(from: firstComps),
+               let range = cal.range(of: .day, in: .month, for: firstDate) {
+                lastDay = range.count
+            } else {
+                lastDay = 28
+            }
+            dates.append(String(format: "%04d-%02d-%02d", year, month, lastDay))
+
+            month -= 1
+            if month == 0 {
+                month = 12
+                year -= 1
             }
         }
 
-        // Tier 2 fallback: Creator Center Video Insight list (last 30d)
-        let cal = AppFormatters.vnCalendar
-        let yesterday = cal.date(byAdding: .day, value: -1, to: Date()) ?? Date()
-        let endDate = AppFormatters.makeDateFormatter("yyyy-MM-dd").string(from: yesterday)
-        let insightUrl = "\(creatorBase)/supply/api/sellercenter/video/v2/videolist?page=1&pageSize=1&name=&orderBy=&sort=&timeDim=30d&endDate=\(endDate)"
-        return await fetchCreatorVideoTotal(
-            urlStr: insightUrl,
-            cookie: cookie,
-            region: region,
-            referer: "\(creatorBase)/insight/video/list"
-        )
+        return (day, dates)
     }
 
-    private func fetchCreatorVideoTotal(
-        urlStr: String,
+    private func fetchMonthlyVideoCountWithRetry(
+        endDate: String,
         cookie: String,
-        region: ShopeeRegion,
-        referer: String
+        region: ShopeeRegion
     ) async -> Int? {
+        if let first = await fetchCreatorMonthlyVideoTotal(endDate: endDate, cookie: cookie, region: region) {
+            return first
+        }
+        try? await Task.sleep(nanoseconds: 250_000_000)
+        return await fetchCreatorMonthlyVideoTotal(endDate: endDate, cookie: cookie, region: region)
+    }
+
+    private func fetchCreatorMonthlyVideoTotal(
+        endDate: String,
+        cookie: String,
+        region: ShopeeRegion
+    ) async -> Int? {
+        let creatorBase = "https://\(region.creatorDomain)"
+        let urlStr = "\(creatorBase)/supply/api/sellercenter/video/v2/videolist?page=1&pageSize=1&name=&orderBy=&sort=&timeDim=1m&endDate=\(endDate)"
         guard let url = URL(string: urlStr) else { return nil }
 
         var request = URLRequest(url: url)
@@ -104,8 +216,8 @@ final class ShopeeApiService: @unchecked Sendable {
         request.httpShouldHandleCookies = false
         request.setValue(cookie, forHTTPHeaderField: "Cookie")
         request.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
-        request.setValue(referer, forHTTPHeaderField: "Referer")
-        request.setValue("https://\(region.creatorDomain)", forHTTPHeaderField: "Origin")
+        request.setValue("\(creatorBase)/insight/video/list", forHTTPHeaderField: "Referer")
+        request.setValue(creatorBase, forHTTPHeaderField: "Origin")
         request.setValue(region.languageCode, forHTTPHeaderField: "language")
         request.setValue(region.code.lowercased(), forHTTPHeaderField: "x-region")
         request.setValue(region.domainSuffix, forHTTPHeaderField: "x-region-domain")
@@ -120,45 +232,15 @@ final class ShopeeApiService: @unchecked Sendable {
                   let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let code = parseInt(root["code"]),
                   code == 0,
-                  let dataObj = root["data"] as? [String: Any] else {
+                  let dataObj = root["data"] as? [String: Any],
+                  let total = parseInt(dataObj["total"]),
+                  total >= 0 else {
                 return nil
             }
-
-            return extractTotalVideoCount(from: dataObj)
+            return total
         } catch {
             return nil
         }
-    }
-
-    private func extractTotalVideoCount(from dataObj: [String: Any]) -> Int? {
-        let directKeys = [
-            "total", "totalCount", "total_count",
-            "videoCount", "video_count", "postCount", "post_count", "count"
-        ]
-        for key in directKeys {
-            if let val = parseInt(dataObj[key]), val >= 0 {
-                return val
-            }
-        }
-
-        let nestedContainers = ["page", "pagination", "pageInfo", "page_info"]
-        for containerKey in nestedContainers {
-            if let nested = dataObj[containerKey] as? [String: Any] {
-                for key in directKeys {
-                    if let val = parseInt(nested[key]), val >= 0 {
-                        return val
-                    }
-                }
-            }
-        }
-
-        if let list = dataObj["list"] as? [Any] {
-            return list.count
-        }
-        if let list = dataObj["videoList"] as? [Any] {
-            return list.count
-        }
-        return nil
     }
 
     func fetchAccountCommission(
