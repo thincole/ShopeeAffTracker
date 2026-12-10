@@ -7,6 +7,7 @@ private enum ActiveHomeSheet: Identifiable {
     case datePicker
     case importTxt
     case accountHistory(ShopeeAccount)
+    case phoneSignSettings
 
     var id: String {
         switch self {
@@ -15,6 +16,7 @@ private enum ActiveHomeSheet: Identifiable {
         case .datePicker: return "datePicker"
         case .importTxt: return "importTxt"
         case .accountHistory(let acc): return "history_\(acc.id)"
+        case .phoneSignSettings: return "phoneSignSettings"
         }
     }
 }
@@ -43,12 +45,16 @@ struct ContentView: View {
             AppTheme.screenBackground.ignoresSafeArea()
 
             ScrollView {
-                VStack(spacing: 14) {
+                VStack(spacing: 12) {
                     headerSection
                     marketFilterBar
                     dateSelectorCard
                     totalCommissionCard
                     actionButtonsRow
+                    syncControlRow
+                    if let banner = viewModel.statusBanner, !banner.isEmpty {
+                        statusBannerView(banner)
+                    }
                     accountsListHeader
                     accountsListSection
                 }
@@ -76,9 +82,7 @@ struct ContentView: View {
                     currentReportDate: viewModel.selectedReportDate,
                     existingDetail: nil,
                     defaultRegion: viewModel.selectedMarketFilter,
-                    onDismiss: {
-                        activeSheet = nil
-                    },
+                    onDismiss: { activeSheet = nil },
                     onOpenShopeeLogin: { region in
                         pendingAfterSheetDismiss = {
                             viewModel.openShopeeLogin(region: region)
@@ -104,12 +108,10 @@ struct ContentView: View {
                     currentReportDate: viewModel.selectedReportDate,
                     existingDetail: currentDetail,
                     defaultRegion: account.region,
-                    onDismiss: {
-                        activeSheet = nil
-                    },
+                    onDismiss: { activeSheet = nil },
                     onOpenShopeeLogin: { region in
                         pendingAfterSheetDismiss = {
-                            viewModel.openShopeeLogin(region: region)
+                            viewModel.openShopeeLogin(region: region, targetAccount: account)
                         }
                         activeSheet = nil
                     },
@@ -128,9 +130,7 @@ struct ContentView: View {
             case .datePicker:
                 DatePickerSheet(
                     currentDate: viewModel.selectedReportDate,
-                    onDismiss: {
-                        activeSheet = nil
-                    },
+                    onDismiss: { activeSheet = nil },
                     onDateSelected: { newDate in
                         activeSheet = nil
                         viewModel.setSelectedDate(newDate)
@@ -140,9 +140,7 @@ struct ContentView: View {
             case .importTxt:
                 ImportTxtSheet(
                     initialRegion: viewModel.selectedMarketFilter,
-                    onDismiss: {
-                        activeSheet = nil
-                    },
+                    onDismiss: { activeSheet = nil },
                     onConfirmSelectFile: { region in
                         pendingAfterSheetDismiss = {
                             viewModel.pendingImportRegion = region
@@ -159,9 +157,7 @@ struct ContentView: View {
                     monthLabels: viewModel.historyMonthLabels,
                     stats: viewModel.historyStats,
                     isLoading: viewModel.isHistoryLoading,
-                    onDismiss: {
-                        activeSheet = nil
-                    },
+                    onDismiss: { activeSheet = nil },
                     onSelectMonth: { idx in
                         viewModel.setHistoryMonthIndex(idx)
                     },
@@ -172,13 +168,27 @@ struct ContentView: View {
                         activeSheet = nil
                     }
                 )
+
+            case .phoneSignSettings:
+                PhoneSignSettingsSheet(
+                    config: viewModel.phoneSignConfig,
+                    testStatus: viewModel.phoneSignTestStatus,
+                    onTest: { cfg in viewModel.testPhoneSignConnection(cfg) },
+                    onSave: { cfg in
+                        viewModel.savePhoneSignConfig(cfg)
+                        activeSheet = nil
+                    },
+                    onDismiss: { activeSheet = nil }
+                )
             }
         }
         .fullScreenCover(isPresented: $viewModel.showShopeeLoginSheet) {
             ShopeeLoginSheet(
                 region: viewModel.loginRegion,
+                targetAccount: viewModel.loginTargetAccount,
                 onDismiss: {
                     viewModel.showShopeeLoginSheet = false
+                    viewModel.loginTargetAccount = nil
                 },
                 onLoginSuccess: { cookieStr in
                     viewModel.onShopeeLoginSuccess(cookieStr: cookieStr, region: viewModel.loginRegion)
@@ -227,31 +237,46 @@ struct ContentView: View {
     // MARK: - Sections
 
     private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.3"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.7"
     }
 
     private var headerSection: some View {
         HStack(alignment: .center) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Shopee Chuyển Đổi")
-                    .font(.system(size: 26, weight: .bold))
+                    .font(.system(size: 25, weight: .bold))
                     .foregroundColor(AppTheme.textPrimaryDark)
 
-                Text("Tác giả: Thinaptm ▪ Version \(appVersion) ▪ Đa Thị Trường")
-                    .font(.system(size: 13, weight: .medium))
+                Text("Thinaptm ▪ v\(appVersion) ▪ \(viewModel.phoneSignConfig.enabled ? "PhoneSign ON" : "PhoneSign OFF")")
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundColor(AppTheme.textSecondaryGray)
             }
 
             Spacer()
 
-            Button(action: { viewModel.toggleAmountVisibility() }) {
-                Image(systemName: viewModel.isAmountVisible ? "eye" : "eye.slash")
-                    .font(.system(size: 20, weight: .medium))
-                    .foregroundColor(AppTheme.textPrimaryDark)
-                    .frame(width: 44, height: 44)
-                    .background(Color.white)
-                    .clipShape(Circle())
-                    .shadow(color: Color.black.opacity(0.05), radius: 3, x: 0, y: 1)
+            HStack(spacing: 8) {
+                Button(action: {
+                    viewModel.phoneSignTestStatus = ""
+                    activeSheet = .phoneSignSettings
+                }) {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundColor(viewModel.phoneSignConfig.enabled ? AppTheme.shopeeOrange : AppTheme.textSecondaryGray)
+                        .frame(width: 40, height: 40)
+                        .background(Color.white)
+                        .clipShape(Circle())
+                        .shadow(color: Color.black.opacity(0.05), radius: 3, x: 0, y: 1)
+                }
+
+                Button(action: { viewModel.toggleAmountVisibility() }) {
+                    Image(systemName: viewModel.isAmountVisible ? "eye" : "eye.slash")
+                        .font(.system(size: 19, weight: .medium))
+                        .foregroundColor(AppTheme.textPrimaryDark)
+                        .frame(width: 40, height: 40)
+                        .background(Color.white)
+                        .clipShape(Circle())
+                        .shadow(color: Color.black.opacity(0.05), radius: 3, x: 0, y: 1)
+                }
             }
         }
     }
@@ -384,9 +409,7 @@ struct ContentView: View {
 
     private var actionButtonsRow: some View {
         HStack(spacing: 8) {
-            Button(action: {
-                activeSheet = .addAccount
-            }) {
+            Button(action: { activeSheet = .addAccount }) {
                 HStack(spacing: 4) {
                     Image(systemName: "plus")
                         .font(.system(size: 14, weight: .bold))
@@ -395,14 +418,12 @@ struct ContentView: View {
                 }
                 .foregroundColor(.white)
                 .frame(maxWidth: .infinity)
-                .frame(height: 46)
+                .frame(height: 44)
                 .background(AppTheme.shopeeOrange)
                 .cornerRadius(14)
             }
 
-            Button(action: {
-                activeSheet = .importTxt
-            }) {
+            Button(action: { activeSheet = .importTxt }) {
                 HStack(spacing: 4) {
                     Image(systemName: "square.and.arrow.down")
                         .font(.system(size: 13, weight: .bold))
@@ -411,7 +432,7 @@ struct ContentView: View {
                 }
                 .foregroundColor(AppTheme.shopeeOrange)
                 .frame(maxWidth: .infinity)
-                .frame(height: 46)
+                .frame(height: 44)
                 .background(Color.white)
                 .cornerRadius(14)
                 .overlay(
@@ -420,9 +441,7 @@ struct ContentView: View {
                 )
             }
 
-            Button(action: {
-                viewModel.prepareExportTxt()
-            }) {
+            Button(action: { viewModel.prepareExportTxt() }) {
                 HStack(spacing: 4) {
                     Image(systemName: "square.and.arrow.up")
                         .font(.system(size: 13, weight: .bold))
@@ -431,7 +450,7 @@ struct ContentView: View {
                 }
                 .foregroundColor(AppTheme.shopeeOrange)
                 .frame(maxWidth: .infinity)
-                .frame(height: 46)
+                .frame(height: 44)
                 .background(Color.white)
                 .cornerRadius(14)
                 .overlay(
@@ -442,17 +461,95 @@ struct ContentView: View {
         }
     }
 
+    private var syncControlRow: some View {
+        HStack(spacing: 8) {
+            Button(action: { viewModel.refreshData() }) {
+                HStack(spacing: 5) {
+                    if viewModel.isLoading {
+                        ProgressView()
+                            .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                            .scaleEffect(0.75)
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 13, weight: .bold))
+                    }
+                    Text(viewModel.isLoading ? "Đang lấy..." : "Lấy Hoa Hồng")
+                        .font(.system(size: 13, weight: .bold))
+                }
+                .foregroundColor(.white)
+                .frame(maxWidth: .infinity)
+                .frame(height: 42)
+                .background(Color(red: 0.12, green: 0.16, blue: 0.22))
+                .cornerRadius(12)
+            }
+            .disabled(viewModel.isLoading || viewModel.isFetchingVideoClicks)
+
+            Button(action: { viewModel.refreshMarketVideoAndClicks() }) {
+                HStack(spacing: 4) {
+                    if viewModel.isFetchingVideoClicks {
+                        ProgressView()
+                            .progressViewStyle(CircularProgressViewStyle(tint: AppTheme.shopeeOrange))
+                            .scaleEffect(0.75)
+                    } else {
+                        Image(systemName: "play.rectangle.fill")
+                            .font(.system(size: 13, weight: .bold))
+                    }
+                    Text(viewModel.isFetchingVideoClicks ? "Đang lấy..." : "Video & Click")
+                        .font(.system(size: 13, weight: .bold))
+                }
+                .foregroundColor(AppTheme.shopeeOrange)
+                .frame(maxWidth: .infinity)
+                .frame(height: 42)
+                .background(Color.white)
+                .cornerRadius(12)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12)
+                        .stroke(AppTheme.shopeeOrange.opacity(0.65), lineWidth: 1)
+                )
+            }
+            .disabled(viewModel.isLoading || viewModel.isFetchingVideoClicks)
+        }
+    }
+
+    private func statusBannerView(_ text: String) -> some View {
+        HStack {
+            Text(text)
+                .font(.system(size: 12))
+                .foregroundColor(AppTheme.textPrimaryDark)
+            Spacer()
+            Button(action: { viewModel.dismissStatusBanner() }) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(AppTheme.textSecondaryGray)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Color.white)
+        .cornerRadius(10)
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(Color.gray.opacity(0.22), lineWidth: 1)
+        )
+    }
+
     private var accountsListHeader: some View {
         HStack {
             HStack(spacing: 6) {
                 Text("DANH SÁCH TÀI KHOẢN (\(viewModel.filteredAccounts.count))")
-                    .font(.system(size: 14, weight: .bold))
+                    .font(.system(size: 13, weight: .bold))
                     .foregroundColor(AppTheme.textSecondaryGray)
 
                 if viewModel.dieCount > 0 {
-                    Text("▪ ⚠️ Die: \(viewModel.dieCount)")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundColor(AppTheme.shopeeRed)
+                    Button(action: { viewModel.toggleOnlyDeadFilter() }) {
+                        Text("⚠️ Die: \(viewModel.dieCount)\(viewModel.onlyDeadFilter ? " (lọc)" : "")")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundColor(viewModel.onlyDeadFilter ? .white : AppTheme.shopeeRed)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(viewModel.onlyDeadFilter ? AppTheme.shopeeRed : Color(red: 1.0, green: 0.89, blue: 0.89))
+                            .cornerRadius(10)
+                    }
                 }
             }
 
@@ -470,34 +567,47 @@ struct ContentView: View {
                 }
             }
         }
-        .padding(.top, 4)
+        .padding(.top, 2)
     }
 
     private var accountsListSection: some View {
         LazyVStack(spacing: 12) {
-            if viewModel.filteredAccounts.isEmpty {
+            if viewModel.displayedAccounts.isEmpty {
                 VStack(spacing: 8) {
-                    Text("Chưa có tài khoản nào ở thị trường \(viewModel.selectedMarketFilter.displayName)")
+                    Text(
+                        viewModel.onlyDeadFilter
+                            ? "Không có tài khoản nào Die Cookie!"
+                            : "Chưa có tài khoản nào ở thị trường \(viewModel.selectedMarketFilter.displayName)"
+                    )
                         .font(.system(size: 14, weight: .medium))
                         .foregroundColor(AppTheme.textSecondaryGray)
                         .multilineTextAlignment(.center)
-                    Text("Nhấn \"+ Thêm TK\" hoặc \"Nhập TXT\" để bắt đầu.")
-                        .font(.system(size: 12))
-                        .foregroundColor(AppTheme.textSecondaryGray.opacity(0.8))
+                    if !viewModel.onlyDeadFilter {
+                        Text("Nhấn \"+ Thêm TK\" hoặc \"Nhập TXT\" để bắt đầu.")
+                            .font(.system(size: 12))
+                            .foregroundColor(AppTheme.textSecondaryGray.opacity(0.8))
+                    }
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 28)
                 .background(Color.white)
                 .cornerRadius(16)
             } else {
-                ForEach(viewModel.filteredAccounts) { account in
+                ForEach(viewModel.displayedAccounts) { account in
                     AccountItemCardView(
                         account: account,
                         detail: viewModel.detailForAccount(account.id),
                         isAmountVisible: viewModel.isAmountVisible,
+                        isBusy: viewModel.busyAccountId == account.id,
                         onTap: {
                             viewModel.openAccountHistory(account)
                             activeSheet = .accountHistory(account)
+                        },
+                        onGetCookie: {
+                            viewModel.triggerGetCookie(for: account)
+                        },
+                        onFetchVideoClick: {
+                            viewModel.refreshSingleAccountVideoAndClicks(account)
                         },
                         onEdit: {
                             activeSheet = .editAccount(account)
@@ -529,17 +639,96 @@ struct ContentView: View {
     }
 }
 
+private struct PhoneSignSettingsSheet: View {
+    @State private var enabled: Bool
+    @State private var baseUrl: String
+    @State private var apiKey: String
+    let testStatus: String
+    let onTest: (PhoneSignConfig) -> Void
+    let onSave: (PhoneSignConfig) -> Void
+    let onDismiss: () -> Void
+
+    init(
+        config: PhoneSignConfig,
+        testStatus: String,
+        onTest: @escaping (PhoneSignConfig) -> Void,
+        onSave: @escaping (PhoneSignConfig) -> Void,
+        onDismiss: @escaping () -> Void
+    ) {
+        _enabled = State(initialValue: config.enabled)
+        _baseUrl = State(initialValue: config.baseUrl)
+        _apiKey = State(initialValue: config.apiKey)
+        self.testStatus = testStatus
+        self.onTest = onTest
+        self.onSave = onSave
+        self.onDismiss = onDismiss
+    }
+
+    var body: some View {
+        NavigationView {
+            Form {
+                Section(header: Text("Ký số anti-bot (PhoneSign)")) {
+                    Toggle("Bật ký số PhoneSign (/api/sign)", isOn: $enabled)
+                        .tint(AppTheme.shopeeOrange)
+
+                    TextField("URL Gateway", text: $baseUrl)
+                        .autocapitalization(.none)
+                        .disableAutocorrection(true)
+
+                    TextField("X-API-Key", text: $apiKey)
+                        .autocapitalization(.none)
+                        .disableAutocorrection(true)
+                }
+
+                Section {
+                    Button("Test kết nối sign.aptm.io.vn") {
+                        onTest(PhoneSignConfig(enabled: enabled, baseUrl: baseUrl, apiKey: apiKey))
+                    }
+                    .foregroundColor(AppTheme.shopeeOrange)
+
+                    if !testStatus.isEmpty {
+                        Text(testStatus)
+                            .font(.system(size: 13))
+                            .foregroundColor(testStatus.contains("OK") ? .green : AppTheme.shopeeRed)
+                    }
+                }
+            }
+            .navigationTitle("Cấu hình PhoneSign")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button("Hủy", action: onDismiss)
+                }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("Lưu") {
+                        onSave(PhoneSignConfig(enabled: enabled, baseUrl: baseUrl, apiKey: apiKey))
+                    }
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundColor(AppTheme.shopeeOrange)
+                }
+            }
+        }
+        .navigationViewStyle(.stack)
+    }
+}
+
 private struct AccountItemCardView: View {
     let account: ShopeeAccount
     let detail: AccountCommissionDetail?
     let isAmountVisible: Bool
+    let isBusy: Bool
     let onTap: () -> Void
+    let onGetCookie: () -> Void
+    let onFetchVideoClick: () -> Void
     let onEdit: () -> Void
     let onDelete: () -> Void
 
     private var currency: String { detail?.currencySymbol ?? account.region.currencySymbol }
     private var statusText: String { detail?.status ?? account.status }
-    private var isDie: Bool { statusText.contains("Die") || statusText.contains("Lỗi") }
+    private var isDie: Bool {
+        statusText.contains("Die") || account.cookieOrToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+    private var isWarn: Bool { statusText.contains("418") || statusText.contains("Lỗi") }
     private var commissionAmount: Int64 { detail?.totalCommission ?? 0 }
     private var displayAmount: String {
         isAmountVisible
@@ -557,77 +746,122 @@ private struct AccountItemCardView: View {
     }
 
     var body: some View {
-        HStack(alignment: .center, spacing: 8) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text("\(account.name) \(account.region.flagEmoji)")
-                        .font(.system(size: 17, weight: .bold))
-                        .foregroundColor(AppTheme.textPrimaryDark)
-                        .lineLimit(1)
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text("\(account.name) \(account.region.flagEmoji)")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundColor(AppTheme.textPrimaryDark)
+                            .lineLimit(1)
 
-                    Text("(\(statusText))")
-                        .font(.system(size: 12, weight: isDie ? .bold : .regular))
-                        .foregroundColor(isDie ? AppTheme.shopeeRed : AppTheme.textSecondaryGray)
-                        .lineLimit(1)
-                }
+                        Text("(\(statusText))")
+                            .font(.system(size: 12, weight: (isDie || isWarn) ? .bold : .regular))
+                            .foregroundColor(
+                                isDie ? AppTheme.shopeeRed
+                                    : (isWarn ? Color.orange : AppTheme.textSecondaryGray)
+                            )
+                            .lineLimit(1)
+                    }
 
-                Text("Hoa hồng chuyển đổi: \(displayAmount)")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundColor(AppTheme.shopeeOrange)
-
-                Text("Lượt click: \(clicks) | Đơn chuyển đổi: \(orders)")
-                    .font(.system(size: 13))
-                    .foregroundColor(AppTheme.textSecondaryGray)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-            .onTapGesture(perform: onTap)
-
-            // Posted Videos Badge (right in the middle-right column)
-            VStack(spacing: 2) {
-                HStack(spacing: 3) {
-                    Image(systemName: "play.rectangle.fill")
-                        .font(.system(size: 11, weight: .semibold))
+                    Text("Hoa hồng chuyển đổi: \(displayAmount)")
+                        .font(.system(size: 15, weight: .semibold))
                         .foregroundColor(AppTheme.shopeeOrange)
-                    Text(videoCountText)
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundColor(AppTheme.textPrimaryDark)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                }
-                Text("video")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundColor(AppTheme.textSecondaryGray)
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .frame(minWidth: 56)
-            .background(AppTheme.shopeeOrangeLight)
-            .cornerRadius(10)
-            .overlay(
-                RoundedRectangle(cornerRadius: 10)
-                    .stroke(AppTheme.shopeeOrange.opacity(0.22), lineWidth: 1)
-            )
-            .onTapGesture(perform: onTap)
 
-            HStack(spacing: 2) {
+                    Text("Lượt click: \(clicks) | Đơn chuyển đổi: \(orders)")
+                        .font(.system(size: 12))
+                        .foregroundColor(AppTheme.textSecondaryGray)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .onTapGesture(perform: onTap)
+
+                // Video badge — tap to fetch Video & Click for this account on demand
+                Button(action: onFetchVideoClick) {
+                    VStack(spacing: 2) {
+                        HStack(spacing: 3) {
+                            Image(systemName: "play.rectangle.fill")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(AppTheme.shopeeOrange)
+                            Text(videoCountText)
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundColor(AppTheme.textPrimaryDark)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                        }
+                        Text("video")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundColor(AppTheme.textSecondaryGray)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .frame(minWidth: 56)
+                    .background(AppTheme.shopeeOrangeLight)
+                    .cornerRadius(10)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10)
+                            .stroke(AppTheme.shopeeOrange.opacity(0.22), lineWidth: 1)
+                    )
+                }
+                .disabled(isBusy)
+            }
+
+            // Bottom action row: per-account Get Cookie + UP indicator + edit/delete
+            HStack(spacing: 6) {
+                Button(action: onGetCookie) {
+                    HStack(spacing: 4) {
+                        if isBusy {
+                            ProgressView()
+                                .progressViewStyle(CircularProgressViewStyle(tint: isDie ? .white : AppTheme.shopeeOrange))
+                                .scaleEffect(0.7)
+                        } else {
+                            Image(systemName: "key.fill")
+                                .font(.system(size: 11, weight: .bold))
+                        }
+                        Text("Get Cookie")
+                            .font(.system(size: 12, weight: .bold))
+                    }
+                    .foregroundColor(isDie ? .white : AppTheme.textPrimaryDark)
+                    .padding(.horizontal, 10)
+                    .frame(height: 30)
+                    .background(isDie ? AppTheme.shopeeOrange : Color.white)
+                    .cornerRadius(8)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8)
+                            .stroke(isDie ? Color.clear : Color.gray.opacity(0.35), lineWidth: 1)
+                    )
+                }
+                .disabled(isBusy)
+
+                if account.hasCredentials {
+                    Text("UP")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundColor(Color(red: 0.11, green: 0.31, blue: 0.85))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(Color(red: 0.86, green: 0.92, blue: 1.0))
+                        .cornerRadius(5)
+                }
+
+                Spacer()
+
                 Button(action: onEdit) {
                     Image(systemName: "pencil")
                         .font(.system(size: 16))
                         .foregroundColor(AppTheme.textSecondaryGray)
-                        .frame(width: 32, height: 36)
+                        .frame(width: 32, height: 32)
                 }
 
                 Button(action: onDelete) {
                     Image(systemName: "trash")
                         .font(.system(size: 16))
                         .foregroundColor(AppTheme.textSecondaryGray)
-                        .frame(width: 32, height: 36)
+                        .frame(width: 32, height: 32)
                 }
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 15)
+        .padding(.vertical, 12)
         .background(Color.white)
         .cornerRadius(16)
         .shadow(color: Color.black.opacity(0.05), radius: 4, x: 0, y: 2)

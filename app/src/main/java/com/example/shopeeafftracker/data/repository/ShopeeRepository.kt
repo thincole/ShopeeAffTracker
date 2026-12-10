@@ -2,14 +2,17 @@ package com.example.shopeeafftracker.data.repository
 
 import com.example.shopeeafftracker.data.local.AccountDatabaseHelper
 import com.example.shopeeafftracker.data.model.AccountCommissionDetail
+import com.example.shopeeafftracker.data.model.PhoneSignConfig
 import com.example.shopeeafftracker.data.model.ReportMode
 import com.example.shopeeafftracker.data.model.ShopeeAccount
 import com.example.shopeeafftracker.data.model.ShopeeRegion
+import com.example.shopeeafftracker.data.model.SilentRefreshResult
 import com.example.shopeeafftracker.data.model.SummaryCommissionReport
 import com.example.shopeeafftracker.data.remote.ShopeeApiService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -23,13 +26,15 @@ class ShopeeRepository(
     private val apiService: ShopeeApiService
 ) {
 
-    private val defaultUserCookie = "SPC_F=sOV3TiY3jvH2hAWa5EebmtRSG0X1ecN0; REC_T_ID=fa403c42-f061-11f0-a95b-0e7918bc0298; _hjSessionUser_868286=eyJpZCI6ImQ3YjIzZWRmLTVlNmEtNWI5Yy04ZjY2LWJjYTZkYzgwMDJkYSIsImNyZWF0ZWQiOjE3NjgyOTY0MDc0MjEsImV4aXN0aW5nIjp0cnVlfQ==; SPC_EC=-; SPC_U=1685927971; SPC_ST=5/nhrwNwEsZeU5T+aQ0S3zIvxeCxYpQlNP0cQpwHuOgCWUo9iwEB2d9yzlMg2JGiwg0F0WijNT0bxfJdXi3qsq1HQQ55c7E9kRtCzjBio3phZm2RkCUC1RIw26DhThvCO8l/Zosq0NVtUl/X92EpHWrokZ528McumRNM6w11ICPxc1a2cR+KFyj5c+aOTRHjuQfTtJ/mkHtlCTKl4OX0Cg==.AA8ACNj7o6x2x8Mlsuh2lur5VNqFtQwyrHptkhb3HZYQ; SPC_R_T_ID=9J4ptCBWRhH59GHdirVgVLzhM7EobqA8d/ciO4z3TS5XSGr6mLjI27d+zwN1nz/0EPUD+E+wb3U6L807F5bVYjjMcOUSetASrgSGuheey7kd9kirMji5TPWKzSv82643pGgGcdm88h2SzEShky54p4hCs7GzOgRy8Ub/r+ZQ8GA=; SPC_R_T_IV=TG4zTU8xQ1dvZXhUS2V6Yg==; SPC_T_ID=9J4ptCBWRhH59GHdirVgVLzhM7EobqA8d/ciO4z3TS5XSGr6mLjI27d+zwN1nz/0EPUD+E+wb3U6L807F5bVYjjMcOUSetASrgSGuheey7kd9kirMji5TPWKzSv82643pGgGcdm88h2SzEShky54p4hCs7GzOgRy8Ub/r+ZQ8GA=; SPC_R_T_IV=TG4zTU8xQ1dvZXhUS2V6Yg==; SPC_SI=u6KGagAAAABMVm1tUW9qQVfLTAUAAAAAODI2NjlqTEo=; language=en; SPC_RNBV=6073008; shopee_app_version=29627; shopee_rn_bundle_version=6073008; shopee_rn_version=1671807778"
-
     private val _accountsFlow = MutableStateFlow<List<ShopeeAccount>>(emptyList())
     val accountsFlow: Flow<List<ShopeeAccount>> = _accountsFlow.asStateFlow()
 
     suspend fun getAllAccounts(): List<ShopeeAccount> = withContext(Dispatchers.IO) {
         dbHelper.getAllAccounts()
+    }
+
+    suspend fun getAccountById(accountId: Long): ShopeeAccount? = withContext(Dispatchers.IO) {
+        dbHelper.getAccountById(accountId)
     }
 
     suspend fun refreshAccountsList() = withContext(Dispatchers.IO) {
@@ -38,22 +43,6 @@ class ShopeeRepository(
     }
 
     suspend fun initializeDefaultAccountsIfEmpty() = withContext(Dispatchers.IO) {
-        val currentAccounts = dbHelper.getAllAccounts()
-        if (currentAccounts.isEmpty()) {
-            dbHelper.insertAccount(
-                ShopeeAccount(
-                    name = "ducphuc",
-                    cookieOrToken = defaultUserCookie,
-                    region = ShopeeRegion.VN
-                )
-            )
-        } else {
-            currentAccounts.forEach { acc ->
-                if (acc.name == "ducphuc" && acc.cookieOrToken.isBlank()) {
-                    dbHelper.updateAccount(acc.copy(cookieOrToken = defaultUserCookie))
-                }
-            }
-        }
         refreshAccountsList()
     }
 
@@ -74,6 +63,11 @@ class ShopeeRepository(
         refreshAccountsList()
     }
 
+    suspend fun updateAccountCookie(accountId: Long, newCookie: String) = withContext(Dispatchers.IO) {
+        dbHelper.updateAccountCookie(accountId, newCookie)
+        refreshAccountsList()
+    }
+
     suspend fun saveDailyReport(accountId: Long, reportDate: String, commission: Long, clicks: Int, orders: Int) = withContext(Dispatchers.IO) {
         dbHelper.saveDailyReport(accountId, reportDate, commission, clicks, orders)
     }
@@ -83,81 +77,54 @@ class ShopeeRepository(
         refreshAccountsList()
     }
 
+    suspend fun silentRefreshAccountCookie(
+        account: ShopeeAccount,
+        phoneSignConfig: PhoneSignConfig
+    ): SilentRefreshResult = withContext(Dispatchers.IO) {
+        val res = apiService.silentRefreshCookie(account, phoneSignConfig)
+        if (res.success && !res.updatedCookie.isNullOrBlank()) {
+            dbHelper.updateAccountCookie(account.id, res.updatedCookie)
+            refreshAccountsList()
+        }
+        res
+    }
+
+    /**
+     * Default summary sync: COMMISSION ONLY (includeVideoCount = false) so we never
+     * hammer creator.shopee.* on routine refreshes and maximize cookie longevity.
+     */
     suspend fun getSummaryReport(
         reportDate: String,
         mode: ReportMode,
-        marketFilter: ShopeeRegion? = null
+        marketFilter: ShopeeRegion? = null,
+        phoneSignConfig: PhoneSignConfig = PhoneSignConfig(),
+        includeVideoCount: Boolean = false
     ): SummaryCommissionReport = withContext(Dispatchers.IO) {
         val allAccounts = dbHelper.getAllAccounts()
         val accounts = if (marketFilter != null) allAccounts.filter { it.region == marketFilter } else allAccounts
         val details = mutableListOf<AccountCommissionDetail>()
 
-        // Process accounts in parallel chunks of 6 to avoid throttling creator APIs
-        val chunkedAccounts = accounts.chunked(6)
-        for (chunk in chunkedAccounts) {
+        // Paced chunks of 3 (gentle on Shopee anti-bot)
+        val chunkedAccounts = accounts.chunked(3)
+        for ((chunkIdx, chunk) in chunkedAccounts.withIndex()) {
             val deferreds = chunk.map { account ->
                 async {
-                    if (account.cookieOrToken.isNotBlank()) {
-                        val reportDeferred = async { apiService.fetchAccountCommission(account, reportDate, mode) }
-                        val videoDeferred = async { apiService.fetchPostedVideoCount(account) }
-
-                        val apiReport = reportDeferred.await()
-                        val liveVideoCount = videoDeferred.await()
-                        if (liveVideoCount != null) {
-                            dbHelper.updateAccountVideoCount(account.id, liveVideoCount)
-                        }
-                        val resolvedVideoCount = liveVideoCount ?: account.videoCount
-
-                        if (apiReport.status == "Thành công") {
-                            dbHelper.saveDailyReport(
-                                accountId = account.id,
-                                reportDate = reportDate,
-                                commission = apiReport.totalCommission,
-                                clicks = apiReport.clickCount,
-                                orders = apiReport.orderCount,
-                                itemsSold = apiReport.itemsSoldCount
-                            )
-                            return@async apiReport.copy(videoCount = resolvedVideoCount)
-                        }
-
-                        val storedReport = dbHelper.getDailyReport(account.id, account.name, reportDate)
-                        return@async (storedReport?.copy(
-                            currencySymbol = account.region.currencySymbol,
-                            videoCount = resolvedVideoCount
-                        ) ?: AccountCommissionDetail(
-                            accountId = account.id,
-                            accountName = account.name,
-                            reportDate = reportDate,
-                            totalCommission = 0L,
-                            currencySymbol = account.region.currencySymbol,
-                            reconciledPayment = 0L,
-                            clickCount = 0,
-                            orderCount = 0,
-                            videoCount = resolvedVideoCount,
-                            status = "Die Cookie"
-                        ))
-                    }
-
-                    val storedReport = dbHelper.getDailyReport(account.id, account.name, reportDate)
-                    storedReport?.copy(
-                        currencySymbol = account.region.currencySymbol,
-                        videoCount = account.videoCount
-                    ) ?: AccountCommissionDetail(
-                        accountId = account.id,
-                        accountName = account.name,
+                    fetchSingleAccountInternal(
+                        account = account,
                         reportDate = reportDate,
-                        totalCommission = 0L,
-                        currencySymbol = account.region.currencySymbol,
-                        reconciledPayment = 0L,
-                        clickCount = 0,
-                        orderCount = 0,
-                        videoCount = account.videoCount,
-                        status = "Chưa dán Cookie"
+                        mode = mode,
+                        phoneSignConfig = phoneSignConfig,
+                        includeVideoCount = includeVideoCount
                     )
                 }
             }
             details.addAll(deferreds.awaitAll())
+            if (chunkIdx < chunkedAccounts.size - 1) {
+                delay(350L)
+            }
         }
+
+        refreshAccountsList()
 
         val totalCommission = details.sumOf { it.totalCommission }
         val reconciledPayment = details.sumOf { it.reconciledPayment }
@@ -173,5 +140,153 @@ class ShopeeRepository(
             lastUpdatedTime = lastUpdated,
             accountDetails = details
         )
+    }
+
+    suspend fun fetchSingleAccountReport(
+        account: ShopeeAccount,
+        reportDate: String,
+        phoneSignConfig: PhoneSignConfig = PhoneSignConfig(),
+        includeVideoCount: Boolean = false
+    ): AccountCommissionDetail = withContext(Dispatchers.IO) {
+        val detail = fetchSingleAccountInternal(
+            account = account,
+            reportDate = reportDate,
+            mode = ReportMode.CONVERSION,
+            phoneSignConfig = phoneSignConfig,
+            includeVideoCount = includeVideoCount
+        )
+        refreshAccountsList()
+        detail
+    }
+
+    /**
+     * ON-DEMAND ONLY: Fetch Video count (creator.shopee.*) + Clicks (affiliate dashboard)
+     * for one account.
+     */
+    suspend fun fetchSingleAccountVideoAndClicks(
+        account: ShopeeAccount,
+        reportDate: String,
+        phoneSignConfig: PhoneSignConfig = PhoneSignConfig()
+    ): Pair<Int?, Int?> = withContext(Dispatchers.IO) {
+        if (account.cookieOrToken.isBlank()) return@withContext null to null
+        val onCookieUpdated: (String) -> Unit = { newCookie ->
+            dbHelper.updateAccountCookie(account.id, newCookie)
+        }
+        val videoDeferred = async { apiService.fetchPostedVideoCount(account, onCookieUpdated) }
+        val clicksDeferred = async { apiService.fetchDashboardClicks(account, reportDate, phoneSignConfig, onCookieUpdated) }
+
+        val liveVideoCount = videoDeferred.await()
+        val liveClicks = clicksDeferred.await()
+
+        if (liveVideoCount != null) {
+            dbHelper.updateAccountVideoCount(account.id, liveVideoCount)
+        }
+        if (liveClicks != null) {
+            dbHelper.updateDailyReportClicks(account.id, reportDate, liveClicks)
+        }
+        refreshAccountsList()
+        liveVideoCount to liveClicks
+    }
+
+    /**
+     * ON-DEMAND ONLY: Fetch Video count + Clicks for all accounts in the active market.
+     */
+    suspend fun refreshMarketVideoAndClicks(
+        reportDate: String,
+        marketFilter: ShopeeRegion,
+        phoneSignConfig: PhoneSignConfig = PhoneSignConfig(),
+        onProgress: ((done: Int, total: Int) -> Unit)? = null
+    ): Pair<Int, Int> = withContext(Dispatchers.IO) {
+        val accounts = dbHelper.getAllAccounts().filter { it.region == marketFilter }
+        var ok = 0
+        var fail = 0
+        for ((index, account) in accounts.withIndex()) {
+            onProgress?.invoke(index, accounts.size)
+            if (account.cookieOrToken.isBlank()) {
+                fail++
+                continue
+            }
+            val (video, clicks) = fetchSingleAccountVideoAndClicks(account, reportDate, phoneSignConfig)
+            if (video != null || clicks != null) ok++ else fail++
+            if (index < accounts.size - 1) delay(350L)
+        }
+        onProgress?.invoke(accounts.size, accounts.size)
+        refreshAccountsList()
+        ok to fail
+    }
+
+    private suspend fun fetchSingleAccountInternal(
+        account: ShopeeAccount,
+        reportDate: String,
+        mode: ReportMode,
+        phoneSignConfig: PhoneSignConfig,
+        includeVideoCount: Boolean
+    ): AccountCommissionDetail {
+        if (account.cookieOrToken.isBlank()) {
+            val storedReport = dbHelper.getDailyReport(account.id, account.name, reportDate)
+            return storedReport?.copy(
+                currencySymbol = account.region.currencySymbol,
+                videoCount = account.videoCount
+            ) ?: AccountCommissionDetail(
+                accountId = account.id,
+                accountName = account.name,
+                reportDate = reportDate,
+                totalCommission = 0L,
+                currencySymbol = account.region.currencySymbol,
+                videoCount = account.videoCount,
+                status = "Chưa dán Cookie"
+            )
+        }
+
+        val onCookieUpdated: (String) -> Unit = { newCookie ->
+            dbHelper.updateAccountCookie(account.id, newCookie)
+        }
+
+        val apiReport = apiService.fetchAccountCommission(
+            account = account,
+            reportDate = reportDate,
+            mode = mode,
+            phoneSignConfig = phoneSignConfig,
+            onCookieUpdated = onCookieUpdated
+        )
+
+        var resolvedVideoCount = account.videoCount
+        if (includeVideoCount && apiReport.status == "Thành công") {
+            val liveVideoCount = apiService.fetchPostedVideoCount(account, onCookieUpdated)
+            if (liveVideoCount != null) {
+                dbHelper.updateAccountVideoCount(account.id, liveVideoCount)
+                resolvedVideoCount = liveVideoCount
+            }
+        }
+
+        if (apiReport.status == "Thành công") {
+            val prevStored = dbHelper.getDailyReport(account.id, account.name, reportDate)
+            val resolvedClicks = if (apiReport.clickCount > 0) apiReport.clickCount else (prevStored?.clickCount ?: 0)
+            dbHelper.saveDailyReport(
+                accountId = account.id,
+                reportDate = reportDate,
+                commission = apiReport.totalCommission,
+                clicks = resolvedClicks,
+                orders = apiReport.orderCount,
+                itemsSold = apiReport.itemsSoldCount
+            )
+            return apiReport.copy(
+                clickCount = resolvedClicks,
+                videoCount = resolvedVideoCount
+            )
+        }
+
+        // Preserve accurate failure status ("Die Cookie", "418 - Chờ", "Lỗi mạng")
+        val storedReport = dbHelper.getDailyReport(account.id, account.name, reportDate)
+        return if (storedReport != null) {
+            storedReport.copy(
+                currencySymbol = account.region.currencySymbol,
+                videoCount = resolvedVideoCount,
+                status = apiReport.status,
+                errorMessage = apiReport.errorMessage
+            )
+        } else {
+            apiReport.copy(videoCount = resolvedVideoCount)
+        }
     }
 }

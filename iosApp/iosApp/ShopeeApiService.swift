@@ -1,23 +1,355 @@
 import Foundation
 
+private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+}
+
 final class ShopeeApiService: @unchecked Sendable {
+    private static let mobileRnUserAgent =
+        "Mozilla/5.0 (Linux; Android 13; TIGER 10) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Mobile Safari/537.36 Shopee"
+    private static let appNativeUserAgent =
+        "Android app Shopee appver=36448 app_type=1"
     private static let desktopUserAgent =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
 
     private let session: URLSession
+    private let signSession: URLSession
+    private let noRedirectDelegate = NoRedirectDelegate()
     private let cacheLock = NSLock()
     private var closedMonthVideoCache: [String: Int] = [:]
 
     init() {
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 12
+        config.timeoutIntervalForRequest = 14
         config.timeoutIntervalForResource = 40
-        config.httpMaximumConnectionsPerHost = 8
+        config.httpMaximumConnectionsPerHost = 6
         config.httpShouldSetCookies = false
         config.httpCookieAcceptPolicy = .never
         config.httpCookieStorage = nil
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        self.session = URLSession(configuration: config)
+        self.session = URLSession(configuration: config, delegate: noRedirectDelegate, delegateQueue: nil)
+
+        let signCfg = URLSessionConfiguration.ephemeral
+        signCfg.timeoutIntervalForRequest = 5
+        signCfg.timeoutIntervalForResource = 8
+        signCfg.httpShouldSetCookies = false
+        signCfg.httpCookieAcceptPolicy = .never
+        self.signSession = URLSession(configuration: signCfg)
+    }
+
+    // MARK: - Cookie Utilities
+
+    static func parseCookieMap(_ raw: String) -> (order: [String], map: [String: String]) {
+        var order: [String] = []
+        var map: [String: String] = [:]
+        for part in raw.split(separator: ";") {
+            let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let eq = trimmed.firstIndex(of: "=") else { continue }
+            let k = String(trimmed[..<eq]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let v = String(trimmed[trimmed.index(after: eq)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !k.isEmpty else { continue }
+            if map[k] == nil { order.append(k) }
+            map[k] = v
+        }
+        return (order, map)
+    }
+
+    static func serializeCookieMap(order: [String], map: [String: String]) -> String {
+        return order.compactMap { k -> String? in
+            guard let v = map[k], !v.isEmpty else { return nil }
+            return "\(k)=\(v)"
+        }.joined(separator: "; ")
+    }
+
+    static func mergeSetCookies(
+        from httpResponse: HTTPURLResponse,
+        url: URL,
+        order: inout [String],
+        map: inout [String: String]
+    ) -> Bool {
+        var stringHeaders: [String: String] = [:]
+        for (k, v) in httpResponse.allHeaderFields {
+            stringHeaders[String(describing: k)] = String(describing: v)
+        }
+        let parsed = HTTPCookie.cookies(withResponseHeaderFields: stringHeaders, for: url)
+        let now = Date()
+        var changed = false
+        for c in parsed {
+            let val = c.value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if c.name.isEmpty ||
+                val.isEmpty ||
+                val == "-" ||
+                val == "\"\"" ||
+                val == "''" ||
+                val.lowercased() == "deleted" {
+                continue
+            }
+            if let exp = c.expiresDate, exp <= now {
+                continue
+            }
+            if map[c.name] != val {
+                if map[c.name] == nil { order.append(c.name) }
+                map[c.name] = val
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    static func extractAnchorCookies(_ rawCookie: String) -> [String: String] {
+        let (_, map) = parseCookieMap(rawCookie)
+        var out: [String: String] = [:]
+        for key in ["SPC_F", "SC_DFP", "SPC_CLIENTID"] {
+            if let v = map[key], !v.isEmpty, v != "-" {
+                out[key] = v
+            }
+        }
+        return out
+    }
+
+    // MARK: - PhoneSign Gateway (https://sign.aptm.io.vn/api/sign)
+
+    func testPhoneSign(config: PhoneSignConfig) async -> (Bool, String) {
+        let base = config.baseUrl.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !base.isEmpty, let url = URL(string: "\(base)/api/debug_info") else {
+            return (false, "Chưa nhập URL PhoneSign")
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.setValue("close", forHTTPHeaderField: "Connection")
+        let key = config.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !key.isEmpty { req.setValue(key, forHTTPHeaderField: "X-API-Key") }
+
+        do {
+            let (data, resp) = try await signSession.data(for: req)
+            guard let http = resp as? HTTPURLResponse else {
+                return (false, "Không nhận được phản hồi")
+            }
+            if !(200...299).contains(http.statusCode) {
+                return (false, "HTTP \(http.statusCode)")
+            }
+            if let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                let model = parseString(root["model"]) ?? "PhoneSign"
+                let sdkLoaded = (root["sdk_loaded"] as? Bool) ?? true
+                return sdkLoaded
+                    ? (true, "Kết nối OK (\(model) • SDK sẵn sàng)")
+                    : (false, "Đã kết nối nhưng SDK chưa nạp (\(model))")
+            }
+            return (true, "Kết nối OK")
+        } catch {
+            return (false, "Lỗi kết nối: \(error.localizedDescription)")
+        }
+    }
+
+    private func signViaPhoneSign(
+        targetUrl: String,
+        body: String = "",
+        config: PhoneSignConfig
+    ) async -> [String: String] {
+        guard config.enabled else { return [:] }
+        let base = config.baseUrl.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !base.isEmpty, let url = URL(string: "\(base)/api/sign") else { return [:] }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        req.setValue("close", forHTTPHeaderField: "Connection")
+        let key = config.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !key.isEmpty { req.setValue(key, forHTTPHeaderField: "X-API-Key") }
+
+        let payload: [String: Any] = ["url": targetUrl, "body": body]
+        req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+
+        do {
+            let (data, resp) = try await signSession.data(for: req)
+            guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                  let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                return [:]
+            }
+            let source = (root["data"] as? [String: Any])
+                ?? (root["headers"] as? [String: Any])
+                ?? root
+
+            var signed: [String: String] = [:]
+            for (k, v) in source {
+                if let s = parseString(v)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !k.isEmpty, !s.isEmpty {
+                    signed[k] = s
+                }
+            }
+            if signed["af-ac-enc-sz-token"] == nil {
+                if let tokenPair = signed.first(where: { $0.key.lowercased() != "x-sap-ri" && $0.value.count > 100 }) {
+                    signed["af-ac-enc-sz-token"] = tokenPair.value
+                }
+            }
+            return signed
+        } catch {
+            return [:]
+        }
+    }
+
+    private func makeAffiliateRequest(
+        url: URL,
+        region: ShopeeRegion,
+        cookieStr: String,
+        csrfToken: String = "",
+        signedHeaders: [String: String] = [:],
+        refererPath: String = "/report/conversion_report"
+    ) -> URLRequest {
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.httpShouldHandleCookies = false
+        request.setValue(cookieStr, forHTTPHeaderField: "Cookie")
+        request.setValue(Self.mobileRnUserAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
+        request.setValue(region.languageCode, forHTTPHeaderField: "X-Shopee-Language")
+        request.setValue("1", forHTTPHeaderField: "Affiliate-Program-Type")
+        request.setValue("rn", forHTTPHeaderField: "x-api-source")
+        request.setValue(region.appId, forHTTPHeaderField: "x-requested-with")
+        request.setValue("https://\(region.affiliateDomain)\(refererPath)", forHTTPHeaderField: "Referer")
+        if !csrfToken.isEmpty {
+            request.setValue(csrfToken, forHTTPHeaderField: "X-CSRFToken")
+            request.setValue(csrfToken, forHTTPHeaderField: "CSRF-token")
+        }
+        for (k, v) in signedHeaders where !k.isEmpty && !v.isEmpty {
+            request.setValue(v, forHTTPHeaderField: k)
+        }
+        return request
+    }
+
+    private func isRateLimited(httpStatus: Int, root: [String: Any]?) -> Bool {
+        if httpStatus == 418 || httpStatus == 429 { return true }
+        if let root = root {
+            if parseInt(root["error"]) == 90309999 || parseInt(root["code"]) == 90309999 {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func isDeadSession(httpStatus: Int, root: [String: Any]?) -> Bool {
+        if httpStatus == 401 || httpStatus == 403 { return true }
+        if let root = root {
+            if let isLogin = root["is_login"] as? Bool, !isLogin { return true }
+            let code = parseInt(root["code"])
+            let err = parseInt(root["error"])
+            if code == 30001 || code == 30002 || code == 100000 || err == 19 {
+                return true
+            }
+        }
+        return false
+    }
+
+    // MARK: - Layer 1 Silent Cookie Auto-Refresh
+
+    func silentRefreshCookie(
+        account: ShopeeAccount,
+        phoneSignConfig: PhoneSignConfig
+    ) async -> SilentRefreshResult {
+        let raw = account.cookieOrToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else {
+            return SilentRefreshResult(success: false, updatedCookie: nil, message: "Chưa có cookie")
+        }
+
+        let region = account.region
+        var (order, map) = Self.parseCookieMap(raw)
+        var changed = false
+
+        do {
+            // 1. Trigger Shopee session refresh bridge
+            if let bridgeUrl = URL(string: "https://\(region.mainDomain)/?is_from_login=true") {
+                var bridgeReq = URLRequest(url: bridgeUrl)
+                bridgeReq.httpMethod = "GET"
+                bridgeReq.httpShouldHandleCookies = false
+                bridgeReq.setValue(Self.serializeCookieMap(order: order, map: map), forHTTPHeaderField: "Cookie")
+                bridgeReq.setValue(Self.mobileRnUserAgent, forHTTPHeaderField: "User-Agent")
+                bridgeReq.setValue("https://\(region.mainDomain)/", forHTTPHeaderField: "Referer")
+                let (_, resp) = try await session.data(for: bridgeReq)
+                if let http = resp as? HTTPURLResponse {
+                    if Self.mergeSetCookies(from: http, url: bridgeUrl, order: &order, map: &map) {
+                        changed = true
+                    }
+                }
+            }
+
+            // 2. Verify via affiliate /api/v3/user/profile
+            if let profUrl = URL(string: "https://\(region.affiliateDomain)/api/v3/user/profile") {
+                let signed = await signViaPhoneSign(targetUrl: profUrl.absoluteString, config: phoneSignConfig)
+                let req = makeAffiliateRequest(
+                    url: profUrl,
+                    region: region,
+                    cookieStr: Self.serializeCookieMap(order: order, map: map),
+                    csrfToken: map["csrftoken"] ?? "",
+                    signedHeaders: signed,
+                    refererPath: "/dashboard/performance"
+                )
+                let (data, resp) = try await session.data(for: req)
+                if let http = resp as? HTTPURLResponse {
+                    if Self.mergeSetCookies(from: http, url: profUrl, order: &order, map: &map) {
+                        changed = true
+                    }
+                    if (200...299).contains(http.statusCode),
+                       let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                       parseInt(root["code"]) == 0,
+                       root["data"] is [String: Any] {
+                        return SilentRefreshResult(
+                            success: true,
+                            updatedCookie: Self.serializeCookieMap(order: order, map: map),
+                            message: changed ? "Đã tự hồi cookie ngầm" : "Cookie vẫn còn sống"
+                        )
+                    }
+                }
+            }
+
+            // 3. Fallback verify via sv.shopee.{tld}/api/v2/user/detail
+            if let svUrl = URL(string: "https://\(region.svDomain)/api/v2/user/detail") {
+                var svReq = URLRequest(url: svUrl)
+                svReq.httpMethod = "GET"
+                svReq.httpShouldHandleCookies = false
+                svReq.setValue(Self.serializeCookieMap(order: order, map: map), forHTTPHeaderField: "Cookie")
+                svReq.setValue(Self.appNativeUserAgent, forHTTPHeaderField: "User-Agent")
+                svReq.setValue("application/json", forHTTPHeaderField: "Accept")
+                let (data, resp) = try await session.data(for: svReq)
+                if let http = resp as? HTTPURLResponse {
+                    _ = Self.mergeSetCookies(from: http, url: svUrl, order: &order, map: &map)
+                    if (200...299).contains(http.statusCode),
+                       let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                       parseInt(root["code"]) == 0,
+                       let d = root["data"] as? [String: Any] {
+                        let uid = parseString(d["shopee_user_id"]) ?? parseString(d["user_id"]) ?? ""
+                        if !uid.isEmpty && uid != "0" {
+                            if map["SPC_U"] == nil { order.append("SPC_U") }
+                            map["SPC_U"] = uid
+                            return SilentRefreshResult(
+                                success: true,
+                                updatedCookie: Self.serializeCookieMap(order: order, map: map),
+                                message: "Đã hồi phiên qua Shopee Video API"
+                            )
+                        }
+                    }
+                }
+            }
+
+            return SilentRefreshResult(
+                success: false,
+                updatedCookie: nil,
+                message: "Cookie hết hạn — mở đăng nhập để lấy mới"
+            )
+        } catch {
+            return SilentRefreshResult(
+                success: false,
+                updatedCookie: nil,
+                message: "Lỗi mạng: \(error.localizedDescription)"
+            )
+        }
     }
 
     func fetchUserProfile(cookieStr: String, region: ShopeeRegion = .vn) async -> String? {
@@ -25,13 +357,12 @@ final class ShopeeApiService: @unchecked Sendable {
             return nil
         }
 
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.httpShouldHandleCookies = false
-        request.setValue(cookieStr, forHTTPHeaderField: "Cookie")
-        request.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
-        request.setValue(region.languageCode, forHTTPHeaderField: "X-Shopee-Language")
-        request.setValue("https://\(region.affiliateDomain)/dashboard/performance", forHTTPHeaderField: "Referer")
+        let request = makeAffiliateRequest(
+            url: url,
+            region: region,
+            cookieStr: cookieStr,
+            refererPath: "/dashboard/performance"
+        )
 
         do {
             let (data, response) = try await session.data(for: request)
@@ -58,7 +389,12 @@ final class ShopeeApiService: @unchecked Sendable {
         }
     }
 
-    func fetchPostedVideoCount(account: ShopeeAccount) async -> Int? {
+    // MARK: - ON-DEMAND ONLY: Video Count & Dashboard Clicks
+
+    func fetchPostedVideoCount(
+        account: ShopeeAccount,
+        onCookieUpdated: (@Sendable (String) async -> Void)? = nil
+    ) async -> Int? {
         let cookie = account.cookieOrToken.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cookie.isEmpty else { return nil }
 
@@ -68,7 +404,7 @@ final class ShopeeApiService: @unchecked Sendable {
 
         var total = 0
         var zeroStreak = 0
-        let batchSize = 4
+        let batchSize = 3
         var idx = 0
 
         while idx < monthEnds.count {
@@ -106,7 +442,6 @@ final class ShopeeApiService: @unchecked Sendable {
 
             for (_, maybeCount) in batchResults {
                 guard let count = maybeCount else {
-                    // Abort on error so we never overwrite cached count with a partial sum
                     return nil
                 }
                 total += count
@@ -122,9 +457,61 @@ final class ShopeeApiService: @unchecked Sendable {
             }
 
             idx = batchEnd
+            if idx < monthEnds.count {
+                try? await Task.sleep(nanoseconds: 150_000_000)
+            }
         }
 
+        _ = onCookieUpdated
         return total
+    }
+
+    func fetchDashboardClicks(
+        account: ShopeeAccount,
+        reportDateStr: String,
+        phoneSignConfig: PhoneSignConfig,
+        onCookieUpdated: (@Sendable (String) async -> Void)? = nil
+    ) async -> Int? {
+        let raw = account.cookieOrToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return nil }
+        var (order, map) = Self.parseCookieMap(raw)
+        var dirty = false
+        let (startSec, endSec) = convertToUnixTimestamps(dateRangeStr: reportDateStr, region: account.region)
+
+        for path in ["/api/v3/dashboard/detail", "/api/v1/dashboard/detail"] {
+            let urlStr = "https://\(account.region.affiliateDomain)\(path)?start_time=\(startSec)&end_time=\(endSec)"
+            guard let url = URL(string: urlStr) else { continue }
+            let signed = await signViaPhoneSign(targetUrl: urlStr, config: phoneSignConfig)
+            let req = makeAffiliateRequest(
+                url: url,
+                region: account.region,
+                cookieStr: Self.serializeCookieMap(order: order, map: map),
+                csrfToken: map["csrftoken"] ?? "",
+                signedHeaders: signed,
+                refererPath: "/dashboard/performance"
+            )
+            do {
+                let (data, resp) = try await session.data(for: req)
+                if let http = resp as? HTTPURLResponse {
+                    if Self.mergeSetCookies(from: http, url: url, order: &order, map: &map) {
+                        dirty = true
+                    }
+                    if (200...299).contains(http.statusCode),
+                       let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                       parseInt(root["code"]) == 0,
+                       let d = root["data"] as? [String: Any] {
+                        for k in ["clicks", "click_count", "total_clicks", "click_sum", "clicks_sum", "item_click_count"] {
+                            if let v = parseInt(d[k]) {
+                                if dirty { await onCookieUpdated?(Self.serializeCookieMap(order: order, map: map)) }
+                                return v
+                            }
+                        }
+                    }
+                }
+            } catch {}
+        }
+        if dirty { await onCookieUpdated?(Self.serializeCookieMap(order: order, map: map)) }
+        return nil
     }
 
     private func cachedMonthCount(for key: String) -> Int? {
@@ -144,17 +531,14 @@ final class ShopeeApiService: @unchecked Sendable {
             let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.hasPrefix("SPC_U=") {
                 let uid = String(trimmed.dropFirst("SPC_U=".count)).trimmingCharacters(in: .whitespacesAndNewlines)
-                if !uid.isEmpty {
-                    return "u_\(uid)"
-                }
+                if !uid.isEmpty { return "u_\(uid)" }
             }
         }
         return "h_\(cookie.count)_\(cookie.prefix(24))_\(cookie.suffix(24))"
     }
 
     private func recentMonthEndDates(for region: ShopeeRegion, count: Int) -> (Int, [String]) {
-        let tzSeconds = (region == .ph || region == .my) ? 8 * 3600 : 7 * 3600
-        let tz = TimeZone(secondsFromGMT: tzSeconds) ?? AppFormatters.vnTimeZone
+        let tz = TimeZone(secondsFromGMT: region.timezoneSeconds) ?? AppFormatters.vnTimeZone
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = tz
 
@@ -186,7 +570,6 @@ final class ShopeeApiService: @unchecked Sendable {
                 year -= 1
             }
         }
-
         return (day, dates)
     }
 
@@ -243,42 +626,65 @@ final class ShopeeApiService: @unchecked Sendable {
         }
     }
 
+    // MARK: - Commission Sync (Default: Commission ONLY + PhoneSign + Set-Cookie write-back + Silent Refresh)
+
     func fetchAccountCommission(
         account: ShopeeAccount,
         reportDate: String,
-        mode: ReportMode
+        mode: ReportMode,
+        phoneSignConfig: PhoneSignConfig = PhoneSignConfig(),
+        onCookieUpdated: (@Sendable (String) async -> Void)? = nil
     ) async -> AccountCommissionDetail {
         let trimmedCookie = account.cookieOrToken.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedCookie.isEmpty {
-            if let realResult = await fetchViaConversionReport(account: account, reportDateStr: reportDate, mode: mode) {
-                return realResult
-            }
+        guard !trimmedCookie.isEmpty else {
+            return AccountCommissionDetail(
+                accountId: account.id,
+                accountName: account.name,
+                reportDate: reportDate,
+                totalCommission: 0,
+                currencySymbol: account.region.currencySymbol,
+                status: "Chưa dán Cookie Shopee"
+            )
         }
 
-        return AccountCommissionDetail(
-            accountId: account.id,
-            accountName: account.name,
-            reportDate: reportDate,
-            totalCommission: 0,
-            currencySymbol: account.region.currencySymbol,
-            reconciledPayment: 0,
-            clickCount: 0,
-            orderCount: 0,
-            status: trimmedCookie.isEmpty ? "Chưa dán Cookie Shopee" : "Die Cookie"
+        let first = await fetchViaConversionReport(
+            account: account,
+            reportDateStr: reportDate,
+            phoneSignConfig: phoneSignConfig,
+            onCookieUpdated: onCookieUpdated
         )
+
+        if first.status == "Die Cookie" {
+            let refreshed = await silentRefreshCookie(account: account, phoneSignConfig: phoneSignConfig)
+            if refreshed.success, let newCookie = refreshed.updatedCookie, !newCookie.isEmpty {
+                await onCookieUpdated?(newCookie)
+                var updatedAcc = account
+                updatedAcc.cookieOrToken = newCookie
+                return await fetchViaConversionReport(
+                    account: updatedAcc,
+                    reportDateStr: reportDate,
+                    phoneSignConfig: phoneSignConfig,
+                    onCookieUpdated: onCookieUpdated
+                )
+            }
+        }
+        return first
     }
 
     private func fetchViaConversionReport(
         account: ShopeeAccount,
         reportDateStr: String,
-        mode: ReportMode
-    ) async -> AccountCommissionDetail? {
-        let (startSec, endSec) = convertToUnixTimestamps(dateRangeStr: reportDateStr)
+        phoneSignConfig: PhoneSignConfig,
+        onCookieUpdated: (@Sendable (String) async -> Void)?
+    ) async -> AccountCommissionDetail {
+        var (cookieOrder, cookieMap) = Self.parseCookieMap(account.cookieOrToken)
+        var cookieDirty = false
+
+        let (startSec, endSec) = convertToUnixTimestamps(dateRangeStr: reportDateStr, region: account.region)
 
         var pageNum = 1
         let pageSize = 100
         var totalCount = 0
-
         var filteredNetCommRaw: Int64 = 0
         var filteredOrders = 0
 
@@ -287,34 +693,94 @@ final class ShopeeApiService: @unchecked Sendable {
                 let urlStr = "https://\(account.region.affiliateDomain)/api/v3/report/list?start_time=\(startSec)&end_time=\(endSec)&page_num=\(pageNum)&page_size=\(pageSize)"
                 guard let url = URL(string: urlStr) else { break }
 
-                var request = URLRequest(url: url)
-                request.httpMethod = "GET"
-                request.httpShouldHandleCookies = false
-                request.setValue(account.cookieOrToken, forHTTPHeaderField: "Cookie")
-                request.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
-                request.setValue(account.region.languageCode, forHTTPHeaderField: "X-Shopee-Language")
-                request.setValue("https://\(account.region.affiliateDomain)/report/conversion_report", forHTTPHeaderField: "Referer")
+                let signed = await signViaPhoneSign(targetUrl: urlStr, config: phoneSignConfig)
+                var request = makeAffiliateRequest(
+                    url: url,
+                    region: account.region,
+                    cookieStr: Self.serializeCookieMap(order: cookieOrder, map: cookieMap),
+                    csrfToken: cookieMap["csrftoken"] ?? "",
+                    signedHeaders: signed
+                )
 
-                let (data, response) = try await session.data(for: request)
-                guard let httpResponse = response as? HTTPURLResponse,
-                      (200...299).contains(httpResponse.statusCode),
-                      !data.isEmpty else {
-                    break
+                var (data, response) = try await session.data(for: request)
+                var httpStatus = (response as? HTTPURLResponse)?.statusCode ?? 0
+                if let httpResp = response as? HTTPURLResponse {
+                    if Self.mergeSetCookies(from: httpResp, url: url, order: &cookieOrder, map: &cookieMap) {
+                        cookieDirty = true
+                    }
+                }
+                var root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+
+                // Retry once with fresh PhoneSign SAP headers on 418 / 90309999
+                if isRateLimited(httpStatus: httpStatus, root: root) && phoneSignConfig.enabled {
+                    let retrySigned = await signViaPhoneSign(targetUrl: urlStr, config: phoneSignConfig)
+                    if !retrySigned.isEmpty {
+                        request = makeAffiliateRequest(
+                            url: url,
+                            region: account.region,
+                            cookieStr: Self.serializeCookieMap(order: cookieOrder, map: cookieMap),
+                            csrfToken: cookieMap["csrftoken"] ?? "",
+                            signedHeaders: retrySigned
+                        )
+                        (data, response) = try await session.data(for: request)
+                        httpStatus = (response as? HTTPURLResponse)?.statusCode ?? 0
+                        if let httpResp = response as? HTTPURLResponse {
+                            if Self.mergeSetCookies(from: httpResp, url: url, order: &cookieOrder, map: &cookieMap) {
+                                cookieDirty = true
+                            }
+                        }
+                        root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+                    }
                 }
 
-                guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      let code = parseInt(root["code"]),
-                      code == 0,
-                      let dataObj = root["data"] as? [String: Any] else {
+                if isRateLimited(httpStatus: httpStatus, root: root) {
+                    if cookieDirty { await onCookieUpdated?(Self.serializeCookieMap(order: cookieOrder, map: cookieMap)) }
                     return AccountCommissionDetail(
                         accountId: account.id,
                         accountName: account.name,
                         reportDate: reportDateStr,
                         totalCommission: 0,
                         currencySymbol: account.region.currencySymbol,
-                        reconciledPayment: 0,
-                        clickCount: 0,
-                        orderCount: 0,
+                        status: "418 - Chờ",
+                        errorMessage: "Shopee giới hạn tần suất"
+                    )
+                }
+
+                if isDeadSession(httpStatus: httpStatus, root: root) {
+                    if cookieDirty { await onCookieUpdated?(Self.serializeCookieMap(order: cookieOrder, map: cookieMap)) }
+                    return AccountCommissionDetail(
+                        accountId: account.id,
+                        accountName: account.name,
+                        reportDate: reportDateStr,
+                        totalCommission: 0,
+                        currencySymbol: account.region.currencySymbol,
+                        status: "Die Cookie"
+                    )
+                }
+
+                guard (200...299).contains(httpStatus), let rootObj = root else {
+                    if cookieDirty { await onCookieUpdated?(Self.serializeCookieMap(order: cookieOrder, map: cookieMap)) }
+                    return AccountCommissionDetail(
+                        accountId: account.id,
+                        accountName: account.name,
+                        reportDate: reportDateStr,
+                        totalCommission: 0,
+                        currencySymbol: account.region.currencySymbol,
+                        status: "Lỗi mạng",
+                        errorMessage: "HTTP \(httpStatus)"
+                    )
+                }
+
+                guard let code = parseInt(rootObj["code"]),
+                      code == 0,
+                      let dataObj = rootObj["data"] as? [String: Any] else {
+                    if cookieDirty { await onCookieUpdated?(Self.serializeCookieMap(order: cookieOrder, map: cookieMap)) }
+                    return AccountCommissionDetail(
+                        accountId: account.id,
+                        accountName: account.name,
+                        reportDate: reportDateStr,
+                        totalCommission: 0,
+                        currencySymbol: account.region.currencySymbol,
                         status: "Die Cookie"
                     )
                 }
@@ -347,6 +813,10 @@ final class ShopeeApiService: @unchecked Sendable {
                 pageNum += 1
             } while ((pageNum - 1) * pageSize < totalCount && pageNum <= 15)
 
+            if cookieDirty {
+                await onCookieUpdated?(Self.serializeCookieMap(order: cookieOrder, map: cookieMap))
+            }
+
             let finalAmount: Int64 = filteredNetCommRaw > 0 ? filteredNetCommRaw / 100_000 : 0
 
             return AccountCommissionDetail(
@@ -361,12 +831,26 @@ final class ShopeeApiService: @unchecked Sendable {
                 status: "Thành công"
             )
         } catch {
-            return nil
+            if cookieDirty {
+                await onCookieUpdated?(Self.serializeCookieMap(order: cookieOrder, map: cookieMap))
+            }
+            return AccountCommissionDetail(
+                accountId: account.id,
+                accountName: account.name,
+                reportDate: reportDateStr,
+                totalCommission: 0,
+                currencySymbol: account.region.currencySymbol,
+                status: "Lỗi mạng",
+                errorMessage: error.localizedDescription
+            )
         }
     }
 
-    private func convertToUnixTimestamps(dateRangeStr: String) -> (Int64, Int64) {
-        let formatter = AppFormatters.makeDateFormatter("dd-MM-yyyy HH:mm:ss")
+    private func convertToUnixTimestamps(dateRangeStr: String, region: ShopeeRegion) -> (Int64, Int64) {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "dd-MM-yyyy HH:mm:ss"
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: region.timezoneSeconds) ?? AppFormatters.vnTimeZone
 
         if dateRangeStr.contains("~") {
             let parts = dateRangeStr.components(separatedBy: "~")

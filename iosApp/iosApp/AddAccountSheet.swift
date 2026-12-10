@@ -12,6 +12,9 @@ struct AddAccountSheet: View {
 
     @State private var accountName: String
     @State private var cookieOrToken: String
+    @State private var loginUsername: String
+    @State private var loginPassword: String
+    @State private var showPassword: Bool = false
     @State private var selectedRegion: ShopeeRegion
     @State private var manualCommissionStr: String
     @State private var manualClicksStr: String
@@ -38,6 +41,8 @@ struct AddAccountSheet: View {
 
         _accountName = State(initialValue: existingAccount?.name ?? "")
         _cookieOrToken = State(initialValue: existingAccount?.cookieOrToken ?? "")
+        _loginUsername = State(initialValue: existingAccount?.loginUsername ?? "")
+        _loginPassword = State(initialValue: existingAccount?.loginPassword ?? "")
         _selectedRegion = State(initialValue: existingAccount?.region ?? defaultRegion)
         _manualCommissionStr = State(initialValue: existingDetail != nil ? "\(existingDetail!.totalCommission)" : "")
         _manualClicksStr = State(initialValue: existingDetail != nil ? "\(existingDetail!.clickCount)" : "")
@@ -81,21 +86,21 @@ struct AddAccountSheet: View {
                         Button(action: {
                             onOpenShopeeLogin(selectedRegion)
                         }) {
-                            Text("🔑 Đăng Nhập Shopee \(selectedRegion.flagEmoji) (User + Pass)")
+                            Text("🔑 Đăng Nhập Shopee \(selectedRegion.flagEmoji) (WebView)")
                                 .font(.system(size: 13, weight: .bold))
                                 .foregroundColor(.white)
                                 .frame(maxWidth: .infinity)
-                                .frame(height: 46)
+                                .frame(height: 44)
                                 .background(AppTheme.shopeeOrange)
                                 .cornerRadius(12)
                         }
 
                         Button(action: onImportTxtFile) {
-                            Text("📄 Nhập Từ File .TXT (user|cookie)")
-                                .font(.system(size: 13, weight: .bold))
+                            Text("📄 Nhập File .TXT (name|cookie|PH|user|pass)")
+                                .font(.system(size: 12, weight: .bold))
                                 .foregroundColor(AppTheme.shopeeOrange)
                                 .frame(maxWidth: .infinity)
-                                .frame(height: 46)
+                                .frame(height: 44)
                                 .background(Color.white)
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 12)
@@ -104,14 +109,10 @@ struct AddAccountSheet: View {
                         }
 
                         Divider()
-
-                        Text("Hoặc nhập tên & dán Cookie trực tiếp:")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundColor(AppTheme.textSecondaryGray)
                     }
 
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Tên tài khoản (ví dụ: ducphuc)")
+                        Text("Tên tài khoản (VD: PH3001)")
                             .font(.system(size: 12, weight: .medium))
                             .foregroundColor(AppTheme.textSecondaryGray)
 
@@ -136,7 +137,7 @@ struct AddAccountSheet: View {
                                 .autocapitalization(.none)
                                 .disableAutocorrection(true)
                                 .font(.system(size: 13))
-                                .frame(height: 92)
+                                .frame(height: 86)
                                 .padding(6)
                                 .background(Color.white)
                                 .overlay(
@@ -145,7 +146,7 @@ struct AddAccountSheet: View {
                                 )
 
                             if cookieOrToken.isEmpty {
-                                Text("Dán chuỗi Cookie tại đây...")
+                                Text("Dán Cookie hoặc để trống rồi bấm Get Cookie...")
                                     .font(.system(size: 13))
                                     .foregroundColor(Color.gray.opacity(0.6))
                                     .padding(.horizontal, 12)
@@ -153,6 +154,50 @@ struct AddAccountSheet: View {
                                     .allowsHitTesting(false)
                             }
                         }
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("User đăng nhập (dự phòng khi Die Cookie)")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundColor(AppTheme.textSecondaryGray)
+
+                        TextField("SĐT / Email / Username", text: $loginUsername)
+                            .autocapitalization(.none)
+                            .disableAutocorrection(true)
+                            .padding(12)
+                            .background(Color.white)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10)
+                                    .stroke(Color.gray.opacity(0.35), lineWidth: 1)
+                            )
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Mật khẩu (dự phòng khi Die Cookie)")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundColor(AppTheme.textSecondaryGray)
+
+                        HStack {
+                            if showPassword {
+                                TextField("Mật khẩu Shopee", text: $loginPassword)
+                                    .autocapitalization(.none)
+                                    .disableAutocorrection(true)
+                            } else {
+                                SecureField("Mật khẩu Shopee", text: $loginPassword)
+                                    .autocapitalization(.none)
+                                    .disableAutocorrection(true)
+                            }
+                            Button(action: { showPassword.toggle() }) {
+                                Image(systemName: showPassword ? "eye" : "eye.slash")
+                                    .foregroundColor(AppTheme.textSecondaryGray)
+                            }
+                        }
+                        .padding(12)
+                        .background(Color.white)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10)
+                                .stroke(Color.gray.opacity(0.35), lineWidth: 1)
+                        )
                     }
 
                     VStack(alignment: .leading, spacing: 8) {
@@ -210,7 +255,7 @@ struct AddAccountSheet: View {
                 .padding(18)
             }
             .background(AppTheme.screenBackground.ignoresSafeArea())
-            .navigationTitle(existingAccount == nil ? "Thêm Tài Khoản Shopee" : "Cập Nhật Chỉ Số")
+            .navigationTitle(existingAccount == nil ? "Thêm Tài Khoản Shopee" : "Cập Nhật Tài Khoản")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
@@ -218,7 +263,7 @@ struct AddAccountSheet: View {
                         .foregroundColor(AppTheme.textSecondaryGray)
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("Lưu Chỉ Số", action: handleSave)
+                    Button("Lưu", action: handleSave)
                         .font(.system(size: 15, weight: .bold))
                         .foregroundColor(AppTheme.shopeeOrange)
                         .disabled(accountName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -240,6 +285,8 @@ struct AddAccountSheet: View {
         accountToSave.name = trimmedName
         accountToSave.cookieOrToken = cookieOrToken.trimmingCharacters(in: .whitespacesAndNewlines)
         accountToSave.region = selectedRegion
+        accountToSave.loginUsername = loginUsername.trimmingCharacters(in: .whitespacesAndNewlines)
+        accountToSave.loginPassword = loginPassword
 
         onSaveAccount(accountToSave, commVal, clicksVal, ordersVal)
     }

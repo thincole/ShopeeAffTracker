@@ -6,7 +6,10 @@ import androidx.lifecycle.viewModelScope
 import com.example.shopeeafftracker.data.local.AccountDatabaseHelper
 import com.example.shopeeafftracker.data.local.ActivationManager
 import com.example.shopeeafftracker.data.local.AppUpdateInfo
+import com.example.shopeeafftracker.data.local.PhoneSignPrefs
 import com.example.shopeeafftracker.data.local.UpdateManager
+import com.example.shopeeafftracker.data.model.AccountCommissionDetail
+import com.example.shopeeafftracker.data.model.PhoneSignConfig
 import com.example.shopeeafftracker.data.model.ReportMode
 import com.example.shopeeafftracker.data.model.ShopeeAccount
 import com.example.shopeeafftracker.data.model.ShopeeRegion
@@ -24,6 +27,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 
@@ -31,7 +35,7 @@ private fun getYesterdayDateStr(): String {
     val format = SimpleDateFormat("dd-MM-yyyy", Locale.getDefault())
     format.timeZone = TimeZone.getTimeZone("Asia/Ho_Chi_Minh")
     val cal = Calendar.getInstance(TimeZone.getTimeZone("Asia/Ho_Chi_Minh"))
-    cal.add(Calendar.DAY_OF_YEAR, -1) // Yesterday's Date
+    cal.add(Calendar.DAY_OF_YEAR, -1)
     return format.format(cal.time)
 }
 
@@ -50,14 +54,22 @@ data class MainUiState(
     val selectedReportDate: String = getYesterdayDateStr(),
     val reportMode: ReportMode = ReportMode.CONVERSION,
     val selectedMarketFilter: ShopeeRegion = ShopeeRegion.VN,
+    val onlyDeadFilter: Boolean = false,
     val summaryReport: SummaryCommissionReport? = null,
     val accounts: List<ShopeeAccount> = emptyList(),
     val filteredAccounts: List<ShopeeAccount> = emptyList(),
     val isLoading: Boolean = false,
+    val isFetchingVideoClicks: Boolean = false,
+    val busyAccountId: Long? = null,
+    val statusBanner: String? = null,
+    val phoneSignConfig: PhoneSignConfig = PhoneSignConfig(),
+    val showPhoneSignDialog: Boolean = false,
+    val phoneSignTestStatus: String = "",
     val showAddAccountDialog: Boolean = false,
     val showImportTxtDialog: Boolean = false,
     val showShopeeLoginDialog: Boolean = false,
     val loginRegion: ShopeeRegion = ShopeeRegion.VN,
+    val loginTargetAccount: ShopeeAccount? = null,
     val editingAccount: ShopeeAccount? = null,
     val showDatePickerDialog: Boolean = false,
     val updateInfo: AppUpdateInfo? = null,
@@ -82,7 +94,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         repository = ShopeeRepository(dbHelper, apiService)
 
         val activated = ActivationManager.isAppActivated(application)
-        _uiState.update { it.copy(isAppActivated = activated) }
+        val signConfig = PhoneSignPrefs.load(application)
+        _uiState.update {
+            it.copy(
+                isAppActivated = activated,
+                phoneSignConfig = signConfig
+            )
+        }
 
         viewModelScope.launch {
             repository.initializeDefaultAccountsIfEmpty()
@@ -107,6 +125,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(updateInfo = null) }
     }
 
+    fun dismissStatusBanner() {
+        _uiState.update { it.copy(statusBanner = null) }
+    }
+
     fun onActivationCompleted() {
         _uiState.update { it.copy(isAppActivated = true) }
         refreshData()
@@ -126,9 +148,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             val allAccs = it.accounts
             val filtered = allAccs.filter { acc -> acc.region == region }
-            it.copy(selectedMarketFilter = region, filteredAccounts = filtered)
+            it.copy(
+                selectedMarketFilter = region,
+                filteredAccounts = filtered,
+                onlyDeadFilter = false
+            )
         }
         refreshData()
+    }
+
+    fun toggleOnlyDeadFilter() {
+        _uiState.update { it.copy(onlyDeadFilter = !it.onlyDeadFilter) }
     }
 
     fun setReportMode(mode: ReportMode) {
@@ -136,27 +166,70 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshData()
     }
 
+    // --- PhoneSign Config ---
+
+    fun showPhoneSignDialog(show: Boolean) {
+        _uiState.update { it.copy(showPhoneSignDialog = show, phoneSignTestStatus = "") }
+    }
+
+    fun savePhoneSignConfig(config: PhoneSignConfig) {
+        PhoneSignPrefs.save(getApplication(), config)
+        _uiState.update {
+            it.copy(
+                phoneSignConfig = config,
+                showPhoneSignDialog = false,
+                statusBanner = if (config.enabled) "Đã bật PhoneSign (${config.baseUrl})" else "Đã tắt PhoneSign"
+            )
+        }
+    }
+
+    fun testPhoneSignConnection(config: PhoneSignConfig) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(phoneSignTestStatus = "Đang kiểm tra kết nối...") }
+            val (_, msg) = apiService.testPhoneSign(config)
+            _uiState.update { it.copy(phoneSignTestStatus = msg) }
+        }
+    }
+
+    // --- Commission Sync (Default: COMMISSION ONLY) ---
+
     fun refreshData() {
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
             val targetDate = _uiState.value.selectedReportDate
             val targetMode = _uiState.value.reportMode
             val targetMarket = _uiState.value.selectedMarketFilter
+            val signCfg = _uiState.value.phoneSignConfig
 
-            _uiState.update { it.copy(isLoading = true) }
+            _uiState.update {
+                it.copy(
+                    isLoading = true,
+                    statusBanner = "Đang đồng bộ hoa hồng ${targetMarket.code}..."
+                )
+            }
             try {
                 val report = repository.getSummaryReport(
                     reportDate = targetDate,
                     mode = targetMode,
-                    marketFilter = targetMarket
+                    marketFilter = targetMarket,
+                    phoneSignConfig = signCfg,
+                    includeVideoCount = false
                 )
                 if (_uiState.value.selectedReportDate == targetDate &&
                     _uiState.value.selectedMarketFilter == targetMarket
                 ) {
+                    val okCount = report.accountDetails.count { it.status == "Thành công" }
+                    val dieCount = report.accountDetails.count { it.status == "Die Cookie" }
+                    val rateCount = report.accountDetails.count { it.status.contains("418") }
+                    val parts = mutableListOf("$okCount OK")
+                    if (dieCount > 0) parts.add("$dieCount Die Cookie")
+                    if (rateCount > 0) parts.add("$rateCount dính 418")
+
                     _uiState.update {
                         it.copy(
                             summaryReport = report,
-                            isLoading = false
+                            isLoading = false,
+                            statusBanner = "Hoa hồng ${targetMarket.code}: ${parts.joinToString(" • ")}"
                         )
                     }
                 }
@@ -166,10 +239,199 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     it.copy(
                         isLoading = false,
-                        errorMessage = e.localizedMessage
+                        errorMessage = e.localizedMessage,
+                        statusBanner = "Lỗi đồng bộ: ${e.localizedMessage ?: "Không rõ"}"
                     )
                 }
             }
+        }
+    }
+
+    // --- ON-DEMAND ONLY: Video & Click ---
+
+    fun refreshMarketVideoAndClicks() {
+        if (_uiState.value.isLoading || _uiState.value.isFetchingVideoClicks) return
+        viewModelScope.launch {
+            val targetDate = _uiState.value.selectedReportDate
+            val targetMarket = _uiState.value.selectedMarketFilter
+            val signCfg = _uiState.value.phoneSignConfig
+
+            _uiState.update {
+                it.copy(
+                    isFetchingVideoClicks = true,
+                    statusBanner = "Đang lấy Video & Click (${targetMarket.code})..."
+                )
+            }
+            try {
+                val (ok, fail) = repository.refreshMarketVideoAndClicks(
+                    reportDate = targetDate,
+                    marketFilter = targetMarket,
+                    phoneSignConfig = signCfg,
+                    onProgress = { done, total ->
+                        _uiState.update {
+                            it.copy(statusBanner = "Video & Click ${targetMarket.code}: $done/$total")
+                        }
+                    }
+                )
+                // Reload stored details so updated video/click values show immediately
+                val updatedAccounts = repository.getAllAccounts().filter { it.region == targetMarket }
+                val currentSummary = _uiState.value.summaryReport
+                if (currentSummary != null) {
+                    val accMap = updatedAccounts.associateBy { it.id }
+                    val newDetails = currentSummary.accountDetails.map { d ->
+                        val acc = accMap[d.accountId]
+                        d.copy(videoCount = acc?.videoCount ?: d.videoCount)
+                    }
+                    _uiState.update {
+                        it.copy(
+                            summaryReport = currentSummary.copy(accountDetails = newDetails),
+                            isFetchingVideoClicks = false,
+                            statusBanner = "Video & Click xong: $ok thành công, $fail bỏ qua/lỗi"
+                        )
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            isFetchingVideoClicks = false,
+                            statusBanner = "Video & Click xong: $ok thành công, $fail bỏ qua/lỗi"
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isFetchingVideoClicks = false,
+                        statusBanner = "Lỗi lấy Video & Click: ${e.localizedMessage ?: "Không rõ"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun refreshSingleAccountVideoAndClicks(account: ShopeeAccount) {
+        if (_uiState.value.busyAccountId != null) return
+        viewModelScope.launch {
+            val targetDate = _uiState.value.selectedReportDate
+            val signCfg = _uiState.value.phoneSignConfig
+            _uiState.update {
+                it.copy(
+                    busyAccountId = account.id,
+                    statusBanner = "Đang lấy Video & Click cho ${account.name}..."
+                )
+            }
+            try {
+                val (videoCount, clicks) = repository.fetchSingleAccountVideoAndClicks(
+                    account = account,
+                    reportDate = targetDate,
+                    phoneSignConfig = signCfg
+                )
+                patchSingleAccountSummary(account.id) { detail ->
+                    detail.copy(
+                        videoCount = videoCount ?: detail.videoCount,
+                        clickCount = clicks ?: detail.clickCount
+                    )
+                }
+                _uiState.update {
+                    it.copy(
+                        busyAccountId = null,
+                        statusBanner = if (videoCount != null || clicks != null) {
+                            "${account.name}: ${videoCount ?: account.videoCount ?: "--"} video" +
+                                if (clicks != null) " • $clicks click" else ""
+                        } else {
+                            "${account.name}: Không lấy được Video/Click"
+                        }
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        busyAccountId = null,
+                        statusBanner = "${account.name}: Lỗi lấy Video/Click"
+                    )
+                }
+            }
+        }
+    }
+
+    // --- Per-Account Get Cookie (Step 1 Silent Refresh -> Step 2 WebView auto-fill user/pass) ---
+
+    fun triggerGetCookie(account: ShopeeAccount, forceWebView: Boolean = false) {
+        if (_uiState.value.busyAccountId != null) return
+        viewModelScope.launch {
+            val signCfg = _uiState.value.phoneSignConfig
+            if (!forceWebView && account.cookieOrToken.isNotBlank()) {
+                _uiState.update {
+                    it.copy(
+                        busyAccountId = account.id,
+                        statusBanner = "${account.name}: Đang thử tự hồi cookie ngầm..."
+                    )
+                }
+                val silent = repository.silentRefreshAccountCookie(account, signCfg)
+                if (silent.success) {
+                    val freshAcc = repository.getAccountById(account.id) ?: account.copy(
+                        cookieOrToken = silent.updatedCookie ?: account.cookieOrToken
+                    )
+                    val detail = repository.fetchSingleAccountReport(
+                        account = freshAcc,
+                        reportDate = _uiState.value.selectedReportDate,
+                        phoneSignConfig = signCfg,
+                        includeVideoCount = false
+                    )
+                    replaceSingleAccountDetail(detail)
+                    _uiState.update {
+                        it.copy(
+                            busyAccountId = null,
+                            statusBanner = "${account.name}: ${silent.message} & đồng bộ xong!"
+                        )
+                    }
+                    return@launch
+                }
+            }
+
+            // Step 2: Open WebView bound to this exact account (with SPC_F anchor + user/pass auto-fill)
+            _uiState.update {
+                it.copy(
+                    busyAccountId = null,
+                    loginTargetAccount = account,
+                    loginRegion = account.region,
+                    showShopeeLoginDialog = true
+                )
+            }
+        }
+    }
+
+    private fun replaceSingleAccountDetail(newDetail: AccountCommissionDetail) {
+        _uiState.update { state ->
+            val current = state.summaryReport ?: return@update state
+            val updatedList = current.accountDetails.toMutableList()
+            val idx = updatedList.indexOfFirst { it.accountId == newDetail.accountId }
+            if (idx >= 0) {
+                updatedList[idx] = newDetail
+            } else {
+                updatedList.add(newDetail)
+            }
+            val newTotal = updatedList.sumOf { it.totalCommission }
+            val timeFormat = SimpleDateFormat("HH:mm dd-MM", Locale.getDefault())
+            state.copy(
+                summaryReport = current.copy(
+                    totalCommission = newTotal,
+                    lastUpdatedTime = timeFormat.format(Date()),
+                    accountDetails = updatedList
+                )
+            )
+        }
+    }
+
+    private fun patchSingleAccountSummary(
+        accountId: Long,
+        transform: (AccountCommissionDetail) -> AccountCommissionDetail
+    ) {
+        _uiState.update { state ->
+            val current = state.summaryReport ?: return@update state
+            val updatedList = current.accountDetails.map {
+                if (it.accountId == accountId) transform(it) else it
+            }
+            state.copy(summaryReport = current.copy(accountDetails = updatedList))
         }
     }
 
@@ -287,18 +549,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             val rangeStr = "$startDay ~ $endDay"
 
-            val detail = repository.getSummaryReport(
+            val detail = repository.fetchSingleAccountReport(
+                account = account,
                 reportDate = rangeStr,
-                mode = ReportMode.CONVERSION,
-                marketFilter = account.region
-            ).accountDetails.find { it.accountId == account.id }
+                phoneSignConfig = _uiState.value.phoneSignConfig,
+                includeVideoCount = false
+            )
 
             val stats = AccountMonthlyStats(
                 monthLabel = monthLabel,
                 dateRangeStr = rangeStr,
-                totalCommission = detail?.totalCommission ?: 0L,
-                totalOrders = detail?.orderCount ?: 0,
-                totalClicks = detail?.clickCount ?: 0,
+                totalCommission = detail.totalCommission,
+                totalOrders = detail.orderCount,
+                totalClicks = detail.clickCount,
                 currencySymbol = account.region.currencySymbol
             )
 
@@ -329,24 +592,65 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(showImportTxtDialog = show) }
     }
 
-    fun showShopeeLoginDialog(show: Boolean, region: ShopeeRegion = ShopeeRegion.VN) {
-        _uiState.update { it.copy(showShopeeLoginDialog = show, loginRegion = region) }
-    }
-
-    fun onShopeeLoginSuccess(cookieStr: String, region: ShopeeRegion) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(showShopeeLoginDialog = false, isLoading = true) }
-            val username = apiService.fetchUserProfile(cookieStr, region) ?: "Shopee Account"
-            val newAccount = ShopeeAccount(
-                name = username,
-                cookieOrToken = cookieStr,
-                region = region
+    fun showShopeeLoginDialog(show: Boolean, region: ShopeeRegion = ShopeeRegion.VN, targetAccount: ShopeeAccount? = null) {
+        _uiState.update {
+            it.copy(
+                showShopeeLoginDialog = show,
+                loginRegion = region,
+                loginTargetAccount = if (show) targetAccount else null
             )
-            repository.addAccount(newAccount)
-            refreshData()
         }
     }
 
+    fun onShopeeLoginSuccess(cookieStr: String, region: ShopeeRegion) {
+        val target = _uiState.value.loginTargetAccount
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    showShopeeLoginDialog = false,
+                    loginTargetAccount = null,
+                    busyAccountId = target?.id
+                )
+            }
+
+            if (target != null && target.id > 0) {
+                repository.updateAccountCookie(target.id, cookieStr)
+                val updated = repository.getAccountById(target.id) ?: target.copy(cookieOrToken = cookieStr)
+                val detail = repository.fetchSingleAccountReport(
+                    account = updated,
+                    reportDate = _uiState.value.selectedReportDate,
+                    phoneSignConfig = _uiState.value.phoneSignConfig,
+                    includeVideoCount = false
+                )
+                replaceSingleAccountDetail(detail)
+                _uiState.update {
+                    it.copy(
+                        busyAccountId = null,
+                        statusBanner = "${target.name}: Đã Get Cookie mới (${detail.status})"
+                    )
+                }
+            } else {
+                _uiState.update { it.copy(isLoading = true) }
+                val username = apiService.fetchUserProfile(cookieStr, region) ?: "Shopee Account"
+                val newAccount = ShopeeAccount(
+                    name = username,
+                    cookieOrToken = cookieStr,
+                    region = region
+                )
+                repository.addAccount(newAccount)
+                refreshData()
+            }
+        }
+    }
+
+    /**
+     * Flexible TXT import supporting:
+     * - name|cookie
+     * - name|cookie|REGION
+     * - name|cookie|REGION|loginUser|loginPass
+     * - name|cookie|loginUser|loginPass
+     * - name||REGION|loginUser|loginPass (ready for Get Cookie)
+     */
     fun importAccountsFromTxtStream(
         inputStream: InputStream,
         targetRegion: ShopeeRegion = ShopeeRegion.VN,
@@ -358,32 +662,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val lines = inputStream.bufferedReader().readLines()
                 for (line in lines) {
                     val trimmed = line.trim()
-                    if (trimmed.isNotBlank() && trimmed.contains("|")) {
-                        val parts = trimmed.split("|")
-                        if (parts.size >= 2) {
-                            val username = parts[0].trim()
-                            val cookie = parts[1].trim()
-                            var region = targetRegion
+                    if (trimmed.isBlank() || trimmed.startsWith("#") || !trimmed.contains("|")) continue
+                    val parts = trimmed.split("|").map { it.trim() }
+                    if (parts.size < 2) continue
 
-                            if (parts.size >= 3) {
-                                val regCode = parts[2].trim().uppercase()
-                                try {
-                                    region = ShopeeRegion.valueOf(regCode)
-                                } catch (e: Exception) {
-                                    // Fallback to targetRegion
-                                }
-                            }
+                    val name = parts[0]
+                    val cookie = parts[1]
+                    var region = targetRegion
+                    var loginUser = ""
+                    var loginPass = ""
 
-                            if (username.isNotEmpty() && cookie.isNotEmpty()) {
-                                accountList.add(
-                                    ShopeeAccount(
-                                        name = username,
-                                        cookieOrToken = cookie,
-                                        region = region
-                                    )
-                                )
-                            }
+                    if (parts.size >= 3) {
+                        val parsedRegion = runCatching {
+                            ShopeeRegion.valueOf(parts[2].uppercase(Locale.US))
+                        }.getOrNull()
+                        if (parsedRegion != null) {
+                            region = parsedRegion
+                            if (parts.size >= 4) loginUser = parts[3]
+                            if (parts.size >= 5) loginPass = parts[4]
+                        } else {
+                            // Format: name|cookie|user|pass
+                            loginUser = parts[2]
+                            if (parts.size >= 4) loginPass = parts[3]
                         }
+                    }
+
+                    if (name.isNotEmpty() && (cookie.isNotEmpty() || loginUser.isNotEmpty())) {
+                        accountList.add(
+                            ShopeeAccount(
+                                name = name,
+                                cookieOrToken = cookie,
+                                region = region,
+                                loginUsername = loginUser,
+                                loginPassword = loginPass
+                            )
+                        )
                     }
                 }
             } catch (e: Exception) {
@@ -412,8 +725,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val accountList = repository.getAllAccounts()
                 val writer = outputStream.bufferedWriter()
                 for (account in accountList) {
-                    if (account.name.isNotBlank() && account.cookieOrToken.isNotBlank()) {
-                        val line = "${account.name}|${account.cookieOrToken}|${account.region.name}"
+                    if (account.name.isNotBlank() && (account.cookieOrToken.isNotBlank() || account.loginUsername.isNotBlank())) {
+                        val line = if (account.loginUsername.isNotBlank() || account.loginPassword.isNotBlank()) {
+                            "${account.name}|${account.cookieOrToken}|${account.region.name}|${account.loginUsername}|${account.loginPassword}"
+                        } else {
+                            "${account.name}|${account.cookieOrToken}|${account.region.name}"
+                        }
                         writer.write(line)
                         writer.newLine()
                         count++

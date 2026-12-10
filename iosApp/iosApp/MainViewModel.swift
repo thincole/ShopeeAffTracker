@@ -8,15 +8,23 @@ final class MainViewModel: ObservableObject {
     @Published var selectedReportDate: String = AppFormatters.yesterdayDateString()
     @Published var reportMode: ReportMode = .CONVERSION
     @Published var selectedMarketFilter: ShopeeRegion = .vn
+    @Published var onlyDeadFilter: Bool = false
     @Published var summaryReport: SummaryCommissionReport? = nil
     @Published var accounts: [ShopeeAccount] = []
     @Published var filteredAccounts: [ShopeeAccount] = []
     @Published var isLoading: Bool = false
+    @Published var isFetchingVideoClicks: Bool = false
+    @Published var busyAccountId: Int64? = nil
+    @Published var statusBanner: String? = nil
+
+    @Published var phoneSignConfig: PhoneSignConfig = PhoneSignPrefs.load()
+    @Published var phoneSignTestStatus: String = ""
 
     @Published var showAddAccountSheet: Bool = false
     @Published var showImportTxtSheet: Bool = false
     @Published var showShopeeLoginSheet: Bool = false
     @Published var loginRegion: ShopeeRegion = .vn
+    @Published var loginTargetAccount: ShopeeAccount? = nil
     @Published var editingAccount: ShopeeAccount? = nil
     @Published var showDatePickerSheet: Bool = false
 
@@ -61,8 +69,17 @@ final class MainViewModel: ObservableObject {
         isAmountVisible.toggle()
     }
 
+    func toggleOnlyDeadFilter() {
+        onlyDeadFilter.toggle()
+    }
+
+    func dismissStatusBanner() {
+        statusBanner = nil
+    }
+
     func setMarketFilter(_ region: ShopeeRegion) {
         selectedMarketFilter = region
+        onlyDeadFilter = false
         filteredAccounts = accounts.filter { $0.region == region }
         refreshData()
     }
@@ -110,6 +127,25 @@ final class MainViewModel: ObservableObject {
         return Date()
     }
 
+    // MARK: - PhoneSign Config
+
+    func savePhoneSignConfig(_ config: PhoneSignConfig) {
+        PhoneSignPrefs.save(config)
+        phoneSignConfig = config
+        phoneSignTestStatus = ""
+        showToast(config.enabled ? "Đã bật PhoneSign" : "Đã tắt PhoneSign")
+    }
+
+    func testPhoneSignConnection(_ config: PhoneSignConfig) {
+        Task {
+            phoneSignTestStatus = "Đang kiểm tra kết nối..."
+            let (_, msg) = await apiService.testPhoneSign(config: config)
+            phoneSignTestStatus = msg
+        }
+    }
+
+    // MARK: - Commission Sync (Default: COMMISSION ONLY)
+
     func refreshData() {
         refreshTask?.cancel()
         refreshTask = Task {
@@ -127,21 +163,197 @@ final class MainViewModel: ObservableObject {
         let targetDate = selectedReportDate
         let targetMode = reportMode
         let targetMarket = selectedMarketFilter
+        let signCfg = phoneSignConfig
 
         isLoading = true
+        statusBanner = "Đang đồng bộ hoa hồng \(targetMarket.code)..."
         await loadAccounts()
         let report = await repository.getSummaryReport(
             reportDate: targetDate,
             mode: targetMode,
-            marketFilter: targetMarket
+            marketFilter: targetMarket,
+            phoneSignConfig: signCfg,
+            includeVideoCount: false
         )
         guard !Task.isCancelled,
               selectedReportDate == targetDate,
               selectedMarketFilter == targetMarket else {
             return
         }
+        await loadAccounts()
         summaryReport = report
         isLoading = false
+
+        let okCnt = report.accountDetails.filter { $0.status == "Thành công" }.count
+        let dieCnt = report.accountDetails.filter { $0.status == "Die Cookie" }.count
+        let rateCnt = report.accountDetails.filter { $0.status.contains("418") }.count
+        var parts = ["\(okCnt) OK"]
+        if dieCnt > 0 { parts.append("\(dieCnt) Die Cookie") }
+        if rateCnt > 0 { parts.append("\(rateCnt) dính 418") }
+        statusBanner = "Hoa hồng \(targetMarket.code): \(parts.joined(separator: " • "))"
+    }
+
+    // MARK: - ON-DEMAND ONLY: Video & Click
+
+    func refreshMarketVideoAndClicks() {
+        guard !isLoading && !isFetchingVideoClicks else { return }
+        Task {
+            let targetDate = selectedReportDate
+            let targetMarket = selectedMarketFilter
+            let signCfg = phoneSignConfig
+
+            isFetchingVideoClicks = true
+            statusBanner = "Đang lấy Video & Click (\(targetMarket.code))..."
+
+            let (ok, fail) = await repository.refreshMarketVideoAndClicks(
+                reportDate: targetDate,
+                marketFilter: targetMarket,
+                phoneSignConfig: signCfg,
+                onProgress: { [weak self] done, total in
+                    self?.statusBanner = "Video & Click \(targetMarket.code): \(done)/\(total)"
+                }
+            )
+            await loadAccounts()
+            if let current = summaryReport {
+                let accMap = Dictionary(uniqueKeysWithValues: filteredAccounts.map { ($0.id, $0) })
+                let updatedDetails = current.accountDetails.map { d in
+                    AccountCommissionDetail(
+                        accountId: d.accountId,
+                        accountName: d.accountName,
+                        reportDate: d.reportDate,
+                        totalCommission: d.totalCommission,
+                        currencySymbol: d.currencySymbol,
+                        reconciledPayment: d.reconciledPayment,
+                        clickCount: d.clickCount,
+                        orderCount: d.orderCount,
+                        itemsSoldCount: d.itemsSoldCount,
+                        videoCount: accMap[d.accountId]?.videoCount ?? d.videoCount,
+                        status: d.status,
+                        errorMessage: d.errorMessage
+                    )
+                }
+                summaryReport = SummaryCommissionReport(
+                    reportDate: current.reportDate,
+                    totalCommission: current.totalCommission,
+                    reconciledPayment: current.reconciledPayment,
+                    receivedPayment: current.receivedPayment,
+                    totalAccounts: current.totalAccounts,
+                    lastUpdatedTime: current.lastUpdatedTime,
+                    isPaymentLoading: false,
+                    accountDetails: updatedDetails
+                )
+            }
+            isFetchingVideoClicks = false
+            statusBanner = "Video & Click xong: \(ok) thành công, \(fail) bỏ qua/lỗi"
+        }
+    }
+
+    func refreshSingleAccountVideoAndClicks(_ account: ShopeeAccount) {
+        guard busyAccountId == nil else { return }
+        Task {
+            busyAccountId = account.id
+            statusBanner = "Đang lấy Video & Click cho \(account.name)..."
+            let (video, clicks) = await repository.fetchSingleAccountVideoAndClicks(
+                account: account,
+                reportDate: selectedReportDate,
+                phoneSignConfig: phoneSignConfig
+            )
+            await loadAccounts()
+            if let current = summaryReport {
+                let updated = current.accountDetails.map { d -> AccountCommissionDetail in
+                    guard d.accountId == account.id else { return d }
+                    return AccountCommissionDetail(
+                        accountId: d.accountId,
+                        accountName: d.accountName,
+                        reportDate: d.reportDate,
+                        totalCommission: d.totalCommission,
+                        currencySymbol: d.currencySymbol,
+                        reconciledPayment: d.reconciledPayment,
+                        clickCount: clicks ?? d.clickCount,
+                        orderCount: d.orderCount,
+                        itemsSoldCount: d.itemsSoldCount,
+                        videoCount: video ?? d.videoCount,
+                        status: d.status,
+                        errorMessage: d.errorMessage
+                    )
+                }
+                summaryReport = SummaryCommissionReport(
+                    reportDate: current.reportDate,
+                    totalCommission: current.totalCommission,
+                    reconciledPayment: current.reconciledPayment,
+                    receivedPayment: current.receivedPayment,
+                    totalAccounts: current.totalAccounts,
+                    lastUpdatedTime: current.lastUpdatedTime,
+                    isPaymentLoading: false,
+                    accountDetails: updated
+                )
+            }
+            busyAccountId = nil
+            if video != nil || clicks != nil {
+                let vText = video != nil ? "\(video!)" : "--"
+                let cText = clicks != nil ? " • \(clicks!) click" : ""
+                statusBanner = "\(account.name): \(vText) video\(cText)"
+            } else {
+                statusBanner = "\(account.name): Không lấy được Video/Click"
+            }
+        }
+    }
+
+    // MARK: - Per-Account Get Cookie (Step 1 Silent Refresh -> Step 2 WebView auto-fill)
+
+    func triggerGetCookie(for account: ShopeeAccount, forceWebView: Bool = false) {
+        guard busyAccountId == nil else { return }
+        Task {
+            let signCfg = phoneSignConfig
+            let hasCookie = !account.cookieOrToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+
+            if !forceWebView && hasCookie {
+                busyAccountId = account.id
+                statusBanner = "\(account.name): Đang thử tự hồi cookie ngầm..."
+                let silent = await repository.silentRefreshAccountCookie(account: account, phoneSignConfig: signCfg)
+                if silent.success {
+                    await loadAccounts()
+                    let freshAcc = await repository.getAccountById(account.id) ?? account
+                    let detail = await repository.fetchSingleAccountReport(
+                        account: freshAcc,
+                        reportDate: selectedReportDate,
+                        phoneSignConfig: signCfg,
+                        includeVideoCount: false
+                    )
+                    replaceSingleAccountDetail(detail)
+                    busyAccountId = nil
+                    statusBanner = "\(account.name): \(silent.message) & đồng bộ xong!"
+                    showToast("\(account.name): Đã hồi cookie ngầm!")
+                    return
+                }
+            }
+
+            busyAccountId = nil
+            loginTargetAccount = account
+            loginRegion = account.region
+            showShopeeLoginSheet = true
+        }
+    }
+
+    private func replaceSingleAccountDetail(_ newDetail: AccountCommissionDetail) {
+        guard let current = summaryReport else { return }
+        var updated = current.accountDetails
+        if let idx = updated.firstIndex(where: { $0.accountId == newDetail.accountId }) {
+            updated[idx] = newDetail
+        } else {
+            updated.append(newDetail)
+        }
+        let newTotal = updated.reduce(Int64(0)) { $0 + $1.totalCommission }
+        summaryReport = SummaryCommissionReport(
+            reportDate: current.reportDate,
+            totalCommission: newTotal,
+            reconciledPayment: current.reconciledPayment,
+            receivedPayment: current.receivedPayment,
+            totalAccounts: current.totalAccounts,
+            lastUpdatedTime: AppFormatters.currentTimestampString(),
+            isPaymentLoading: false,
+            accountDetails: updated
+        )
     }
 
     func detailForAccount(_ accountId: Int64) -> AccountCommissionDetail? {
@@ -153,9 +365,17 @@ final class MainViewModel: ObservableObject {
             let detail = detailForAccount(account.id)
             let statusText = detail?.status ?? account.status
             return statusText.contains("Die")
-                || statusText.contains("Lỗi")
                 || account.cookieOrToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }.count
+    }
+
+    var displayedAccounts: [ShopeeAccount] {
+        guard onlyDeadFilter else { return filteredAccounts }
+        return filteredAccounts.filter { account in
+            let statusText = detailForAccount(account.id)?.status ?? account.status
+            return statusText.contains("Die")
+                || account.cookieOrToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
     }
 
     // MARK: - Add / Edit / Delete
@@ -205,25 +425,46 @@ final class MainViewModel: ObservableObject {
 
     // MARK: - Shopee WebView Login
 
-    func openShopeeLogin(region: ShopeeRegion) {
+    func openShopeeLogin(region: ShopeeRegion, targetAccount: ShopeeAccount? = nil) {
         loginRegion = region
+        loginTargetAccount = targetAccount
         showAddAccountSheet = false
         showShopeeLoginSheet = true
     }
 
     func onShopeeLoginSuccess(cookieStr: String, region: ShopeeRegion) {
+        let target = loginTargetAccount
         showShopeeLoginSheet = false
+        loginTargetAccount = nil
+
         Task {
-            isLoading = true
-            let username = await apiService.fetchUserProfile(cookieStr: cookieStr, region: region) ?? "Shopee Account"
-            let newAccount = ShopeeAccount(
-                name: username,
-                cookieOrToken: cookieStr,
-                region: region
-            )
-            await repository.addAccount(newAccount)
-            showToast("Đã thêm tài khoản \(username) \(region.flagEmoji)")
-            await refreshDataAsync()
+            if let target = target, target.id > 0 {
+                busyAccountId = target.id
+                await repository.updateAccountCookie(accountId: target.id, newCookie: cookieStr)
+                await loadAccounts()
+                let updated = await repository.getAccountById(target.id) ?? target
+                let detail = await repository.fetchSingleAccountReport(
+                    account: updated,
+                    reportDate: selectedReportDate,
+                    phoneSignConfig: phoneSignConfig,
+                    includeVideoCount: false
+                )
+                replaceSingleAccountDetail(detail)
+                busyAccountId = nil
+                statusBanner = "\(target.name): Đã Get Cookie mới (\(detail.status))"
+                showToast("Đã Get Cookie cho \(target.name)!")
+            } else {
+                isLoading = true
+                let username = await apiService.fetchUserProfile(cookieStr: cookieStr, region: region) ?? "Shopee Account"
+                let newAccount = ShopeeAccount(
+                    name: username,
+                    cookieOrToken: cookieStr,
+                    region: region
+                )
+                await repository.addAccount(newAccount)
+                showToast("Đã thêm tài khoản \(username) \(region.flagEmoji)")
+                await refreshDataAsync()
+            }
         }
     }
 
@@ -285,7 +526,12 @@ final class MainViewModel: ObservableObject {
             let endDay = String(format: "%02d-%02d-%04d", maxDay, month, year)
             let rangeStr = "\(startDay) ~ \(endDay)"
 
-            let detail = await repository.fetchSingleAccountReport(account: account, reportDate: rangeStr)
+            let detail = await repository.fetchSingleAccountReport(
+                account: account,
+                reportDate: rangeStr,
+                phoneSignConfig: phoneSignConfig,
+                includeVideoCount: false
+            )
 
             guard selectedAccountForHistory?.id == account.id,
                   selectedHistoryMonthIndex == monthIndex else {
@@ -355,23 +601,38 @@ final class MainViewModel: ObservableObject {
 
         for line in lines {
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, trimmed.contains("|") else { continue }
-            let parts = trimmed.components(separatedBy: "|")
+            guard !trimmed.isEmpty, !trimmed.hasPrefix("#"), trimmed.contains("|") else { continue }
+            let parts = trimmed.components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             guard parts.count >= 2 else { continue }
 
-            let username = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
-            let cookie = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = parts[0]
+            let cookie = parts[1]
             var region = defaultRegion
+            var loginUser = ""
+            var loginPass = ""
 
             if parts.count >= 3 {
-                let regCode = parts[2].trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                let regCode = parts[2].uppercased()
                 if let parsedRegion = ShopeeRegion(rawValue: regCode) {
                     region = parsedRegion
+                    if parts.count >= 4 { loginUser = parts[3] }
+                    if parts.count >= 5 { loginPass = parts[4] }
+                } else {
+                    loginUser = parts[2]
+                    if parts.count >= 4 { loginPass = parts[3] }
                 }
             }
 
-            if !username.isEmpty && !cookie.isEmpty {
-                result.append(ShopeeAccount(name: username, cookieOrToken: cookie, region: region))
+            if !name.isEmpty && (!cookie.isEmpty || !loginUser.isEmpty) {
+                result.append(
+                    ShopeeAccount(
+                        name: name,
+                        cookieOrToken: cookie,
+                        region: region,
+                        loginUsername: loginUser,
+                        loginPassword: loginPass
+                    )
+                )
             }
         }
         return result
@@ -383,7 +644,10 @@ final class MainViewModel: ObservableObject {
             let lines = allAccounts.compactMap { acc -> String? in
                 let name = acc.name.trimmingCharacters(in: .whitespacesAndNewlines)
                 let cookie = acc.cookieOrToken.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !name.isEmpty, !cookie.isEmpty else { return nil }
+                guard !name.isEmpty, (!cookie.isEmpty || !acc.loginUsername.isEmpty) else { return nil }
+                if !acc.loginUsername.isEmpty || !acc.loginPassword.isEmpty {
+                    return "\(name)|\(cookie)|\(acc.region.rawValue)|\(acc.loginUsername)|\(acc.loginPassword)"
+                }
                 return "\(name)|\(cookie)|\(acc.region.rawValue)"
             }
 

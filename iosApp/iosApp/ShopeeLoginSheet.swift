@@ -3,52 +3,93 @@ import WebKit
 
 struct ShopeeLoginSheet: View {
     let region: ShopeeRegion
+    let targetAccount: ShopeeAccount?
     let onDismiss: () -> Void
     let onLoginSuccess: (String) -> Void
 
     @State private var isLoading: Bool = true
     @State private var manualCaptureTrigger: Int = 0
+    @State private var manualFillTrigger: Int = 0
     @State private var statusHint: String? = nil
+
+    private var loginUser: String {
+        targetAccount?.loginUsername.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    private var loginPass: String {
+        targetAccount?.loginPassword ?? ""
+    }
+
+    private var hasSavedCreds: Bool {
+        !loginUser.isEmpty || !loginPass.isEmpty
+    }
+
+    init(
+        region: ShopeeRegion,
+        targetAccount: ShopeeAccount? = nil,
+        onDismiss: @escaping () -> Void,
+        onLoginSuccess: @escaping (String) -> Void
+    ) {
+        self.region = region
+        self.targetAccount = targetAccount
+        self.onDismiss = onDismiss
+        self.onLoginSuccess = onLoginSuccess
+    }
 
     var body: some View {
         NavigationView {
-            ZStack {
-                ShopeeWebView(
-                    region: region,
-                    manualCaptureTrigger: manualCaptureTrigger,
-                    onLoadingChanged: { loading in
-                        isLoading = loading
-                    },
-                    onStatusHint: { hint in
-                        statusHint = hint
-                    },
-                    onLoginSuccess: onLoginSuccess
-                )
-
-                if isLoading {
-                    ProgressView()
-                        .progressViewStyle(CircularProgressViewStyle(tint: AppTheme.shopeeOrange))
-                        .scaleEffect(1.3)
-                        .padding(16)
-                        .background(Color.white.opacity(0.85))
-                        .cornerRadius(12)
+            VStack(spacing: 0) {
+                if hasSavedCreds {
+                    Text("User đã lưu: \(loginUser) • Tự điền form (bấm \"Điền UP\" nếu tải chậm)")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(Color(red: 0.60, green: 0.20, blue: 0.07))
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color(red: 1.0, green: 0.96, blue: 0.90))
                 }
 
-                if let hint = statusHint {
-                    VStack {
-                        Spacer()
-                        Text(hint)
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 9)
-                            .background(Color.black.opacity(0.78))
-                            .cornerRadius(10)
-                            .padding(.bottom, 20)
+                ZStack {
+                    ShopeeWebView(
+                        region: region,
+                        targetAccount: targetAccount,
+                        manualCaptureTrigger: manualCaptureTrigger,
+                        manualFillTrigger: manualFillTrigger,
+                        onLoadingChanged: { loading in
+                            isLoading = loading
+                        },
+                        onStatusHint: { hint in
+                            statusHint = hint
+                        },
+                        onLoginSuccess: onLoginSuccess
+                    )
+
+                    if isLoading {
+                        ProgressView()
+                            .progressViewStyle(CircularProgressViewStyle(tint: AppTheme.shopeeOrange))
+                            .scaleEffect(1.3)
+                            .padding(16)
+                            .background(Color.white.opacity(0.85))
+                            .cornerRadius(12)
+                    }
+
+                    if let hint = statusHint {
+                        VStack {
+                            Spacer()
+                            Text(hint)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 9)
+                                .background(Color.black.opacity(0.78))
+                                .cornerRadius(10)
+                                .padding(.bottom, 20)
+                        }
                     }
                 }
             }
-            .navigationTitle("Shopee \(region.displayName)")
+            .navigationTitle(targetAccount != nil ? "Get Cookie: \(targetAccount!.name)" : "Shopee \(region.displayName)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
@@ -57,7 +98,14 @@ struct ShopeeLoginSheet: View {
                             .foregroundColor(AppTheme.shopeeOrange)
                     }
                 }
-                ToolbarItem(placement: .navigationBarTrailing) {
+                ToolbarItemGroup(placement: .navigationBarTrailing) {
+                    if hasSavedCreds {
+                        Button("Điền UP") {
+                            manualFillTrigger += 1
+                        }
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(.blue)
+                    }
                     Button("Lấy Cookie") {
                         statusHint = nil
                         manualCaptureTrigger += 1
@@ -73,7 +121,9 @@ struct ShopeeLoginSheet: View {
 
 private struct ShopeeWebView: UIViewRepresentable {
     let region: ShopeeRegion
+    let targetAccount: ShopeeAccount?
     let manualCaptureTrigger: Int
+    let manualFillTrigger: Int
     let onLoadingChanged: (Bool) -> Void
     let onStatusHint: (String?) -> Void
     let onLoginSuccess: (String) -> Void
@@ -81,6 +131,7 @@ private struct ShopeeWebView: UIViewRepresentable {
     func makeCoordinator() -> Coordinator {
         Coordinator(
             region: region,
+            targetAccount: targetAccount,
             onLoadingChanged: onLoadingChanged,
             onStatusHint: onStatusHint,
             onLoginSuccess: onLoginSuccess
@@ -100,8 +151,35 @@ private struct ShopeeWebView: UIViewRepresentable {
         context.coordinator.attach(webView: webView)
 
         let urlStr = "https://\(region.mainDomain)/buyer/login?next=https%3A%2F%2F\(region.affiliateDomain)%2F"
-        if let url = URL(string: urlStr) {
-            webView.load(URLRequest(url: url))
+        let anchors = ShopeeApiService.extractAnchorCookies(targetAccount?.cookieOrToken ?? "")
+
+        if anchors.isEmpty {
+            if let url = URL(string: urlStr) {
+                webView.load(URLRequest(url: url))
+            }
+        } else {
+            let group = DispatchGroup()
+            for (k, v) in anchors {
+                let props: [HTTPCookiePropertyKey: Any] = [
+                    .name: k,
+                    .value: v,
+                    .domain: ".\(region.mainDomain)",
+                    .path: "/",
+                    .secure: "TRUE",
+                    .expires: Date().addingTimeInterval(60 * 60 * 24 * 365)
+                ]
+                if let cookie = HTTPCookie(properties: props) {
+                    group.enter()
+                    config.websiteDataStore.httpCookieStore.setCookie(cookie) {
+                        group.leave()
+                    }
+                }
+            }
+            group.notify(queue: .main) {
+                if let url = URL(string: urlStr) {
+                    webView.load(URLRequest(url: url))
+                }
+            }
         }
         return webView
     }
@@ -110,6 +188,10 @@ private struct ShopeeWebView: UIViewRepresentable {
         if context.coordinator.lastManualTrigger != manualCaptureTrigger {
             context.coordinator.lastManualTrigger = manualCaptureTrigger
             context.coordinator.checkCookies(manual: true)
+        }
+        if context.coordinator.lastFillTrigger != manualFillTrigger {
+            context.coordinator.lastFillTrigger = manualFillTrigger
+            context.coordinator.injectAutoFill()
         }
     }
 
@@ -120,22 +202,27 @@ private struct ShopeeWebView: UIViewRepresentable {
 
     final class Coordinator: NSObject, WKNavigationDelegate {
         let region: ShopeeRegion
+        let targetAccount: ShopeeAccount?
         let onLoadingChanged: (Bool) -> Void
         let onStatusHint: (String?) -> Void
         let onLoginSuccess: (String) -> Void
 
         weak var webView: WKWebView?
         var lastManualTrigger: Int = 0
+        var lastFillTrigger: Int = 0
         private var hasCapturedCookies: Bool = false
+        private var autoFilledOnce: Bool = false
         private var pollTimer: Timer?
 
         init(
             region: ShopeeRegion,
+            targetAccount: ShopeeAccount?,
             onLoadingChanged: @escaping (Bool) -> Void,
             onStatusHint: @escaping (String?) -> Void,
             onLoginSuccess: @escaping (String) -> Void
         ) {
             self.region = region
+            self.targetAccount = targetAccount
             self.onLoadingChanged = onLoadingChanged
             self.onStatusHint = onStatusHint
             self.onLoginSuccess = onLoginSuccess
@@ -158,6 +245,57 @@ private struct ShopeeWebView: UIViewRepresentable {
             pollTimer = nil
         }
 
+        private func jsEncodedString(_ raw: String) -> String {
+            if let data = try? JSONSerialization.data(withJSONObject: [raw]),
+               let arr = String(data: data, encoding: .utf8),
+               arr.count >= 2 {
+                return String(arr.dropFirst().dropLast())
+            }
+            return "\"\""
+        }
+
+        func injectAutoFill() {
+            guard let webView = webView, let acc = targetAccount else { return }
+            let u = acc.loginUsername.trimmingCharacters(in: .whitespacesAndNewlines)
+            let p = acc.loginPassword
+            guard !u.isEmpty || !p.isEmpty else { return }
+
+            let uJs = jsEncodedString(u)
+            let pJs = jsEncodedString(p)
+            let script = """
+            (function() {
+              var u = \(uJs);
+              var p = \(pJs);
+              var setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+              function fill(el, val) {
+                if (!el || !val) return false;
+                el.focus();
+                setter.call(el, val);
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                el.dispatchEvent(new Event('change', { bubbles: true }));
+                return true;
+              }
+              function run() {
+                var uEl = document.querySelector('input[name="loginKey"]') ||
+                          document.querySelector('input[autocomplete="username"]') ||
+                          document.querySelector('input[type="text"]');
+                var pEl = document.querySelector('input[name="password"]') ||
+                          document.querySelector('input[type="password"]');
+                var ok1 = u ? fill(uEl, u) : true;
+                var ok2 = p ? fill(pEl, p) : true;
+                return ok1 && ok2;
+              }
+              if (!run()) {
+                setTimeout(run, 650);
+                setTimeout(run, 1600);
+              }
+            })();
+            """
+            DispatchQueue.main.async {
+                webView.evaluateJavaScript(script, completionHandler: nil)
+            }
+        }
+
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
             DispatchQueue.main.async {
                 self.onLoadingChanged(true)
@@ -168,6 +306,13 @@ private struct ShopeeWebView: UIViewRepresentable {
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             DispatchQueue.main.async {
                 self.onLoadingChanged(false)
+            }
+            let currentUrl = webView.url?.absoluteString.lowercased() ?? ""
+            if currentUrl.contains("/login") && !autoFilledOnce {
+                autoFilledOnce = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                    self?.injectAutoFill()
+                }
             }
             checkCookies(manual: false)
         }
@@ -189,6 +334,11 @@ private struct ShopeeWebView: UIViewRepresentable {
             decidePolicyFor navigationAction: WKNavigationAction,
             decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
         ) {
+            if let scheme = navigationAction.request.url?.scheme?.lowercased(),
+               scheme != "http" && scheme != "https" {
+                decisionHandler(.cancel)
+                return
+            }
             checkCookies(manual: false)
             decisionHandler(.allow)
         }
@@ -196,6 +346,7 @@ private struct ShopeeWebView: UIViewRepresentable {
         func checkCookies(manual: Bool) {
             guard !hasCapturedCookies, let webView = webView else { return }
             let currentHost = webView.url?.host?.lowercased() ?? ""
+            let currentPath = webView.url?.path.lowercased() ?? ""
 
             webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { [weak self] cookies in
                 guard let self = self, !self.hasCapturedCookies else { return }
@@ -221,11 +372,15 @@ private struct ShopeeWebView: UIViewRepresentable {
                     }
                 }
 
-                let hasSpcU = !(valueByName["SPC_U"] ?? "").isEmpty
-                let hasSpcSt = !(valueByName["SPC_ST"] ?? "").isEmpty
-                let onShopeeHost = currentHost.contains(affDomain) || currentHost.contains(mainDomain)
+                let spcU = valueByName["SPC_U"] ?? ""
+                let spcSt = valueByName["SPC_ST"] ?? ""
+                let spcEc = valueByName["SPC_EC"] ?? ""
+                let hasSpcU = !spcU.isEmpty && spcU != "-" && spcU != "0"
+                let hasAuth = (!spcSt.isEmpty && spcSt != "-") || (!spcEc.isEmpty && spcEc != "-")
+                let onShopeeHost = currentHost.contains(affDomain) ||
+                    (currentHost.contains(mainDomain) && !currentPath.contains("/login"))
 
-                if hasSpcU && hasSpcSt && (onShopeeHost || manual) {
+                if hasSpcU && hasAuth && (onShopeeHost || manual) {
                     let cookieStr = orderedNames.compactMap { name -> String? in
                         guard let value = valueByName[name] else { return nil }
                         return "\(name)=\(value)"

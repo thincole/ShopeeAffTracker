@@ -14,13 +14,15 @@ class AccountDatabaseHelper(context: Context) :
 
     companion object {
         private const val DATABASE_NAME = "shopee_accounts.db"
-        private const val DATABASE_VERSION = 7
+        private const val DATABASE_VERSION = 8
 
         private const val TABLE_ACCOUNTS = "shopee_accounts"
         private const val COLUMN_ID = "id"
         private const val COLUMN_NAME = "name"
         private const val COLUMN_COOKIE = "cookie_or_token"
         private const val COLUMN_REGION = "region"
+        private const val COLUMN_LOGIN_USERNAME = "login_username"
+        private const val COLUMN_LOGIN_PASSWORD = "login_password"
         private const val COLUMN_APP_ID = "app_id"
         private const val COLUMN_APP_SECRET = "app_secret"
         private const val COLUMN_AUTH_TYPE = "auth_type"
@@ -48,6 +50,8 @@ class AccountDatabaseHelper(context: Context) :
                 $COLUMN_NAME TEXT NOT NULL,
                 $COLUMN_COOKIE TEXT NOT NULL,
                 $COLUMN_REGION TEXT DEFAULT 'VN',
+                $COLUMN_LOGIN_USERNAME TEXT DEFAULT '',
+                $COLUMN_LOGIN_PASSWORD TEXT DEFAULT '',
                 $COLUMN_APP_ID TEXT,
                 $COLUMN_APP_SECRET TEXT,
                 $COLUMN_AUTH_TYPE TEXT,
@@ -83,6 +87,12 @@ class AccountDatabaseHelper(context: Context) :
         try {
             db.execSQL("ALTER TABLE $TABLE_ACCOUNTS ADD COLUMN $COLUMN_VIDEO_COUNT INTEGER")
         } catch (_: Exception) {}
+        try {
+            db.execSQL("ALTER TABLE $TABLE_ACCOUNTS ADD COLUMN $COLUMN_LOGIN_USERNAME TEXT DEFAULT ''")
+        } catch (_: Exception) {}
+        try {
+            db.execSQL("ALTER TABLE $TABLE_ACCOUNTS ADD COLUMN $COLUMN_LOGIN_PASSWORD TEXT DEFAULT ''")
+        } catch (_: Exception) {}
     }
 
     fun getAllAccounts(): List<ShopeeAccount> {
@@ -97,8 +107,20 @@ class AccountDatabaseHelper(context: Context) :
                 val cookie = cursor.getString(cursor.getColumnIndexOrThrow(COLUMN_COOKIE))
                 val regionStr = try {
                     cursor.getString(cursor.getColumnIndexOrThrow(COLUMN_REGION)) ?: "VN"
-                } catch (e: Exception) {
+                } catch (_: Exception) {
                     "VN"
+                }
+                val loginUser = try {
+                    val idx = cursor.getColumnIndex(COLUMN_LOGIN_USERNAME)
+                    if (idx >= 0 && !cursor.isNull(idx)) cursor.getString(idx) ?: "" else ""
+                } catch (_: Exception) {
+                    ""
+                }
+                val loginPass = try {
+                    val idx = cursor.getColumnIndex(COLUMN_LOGIN_PASSWORD)
+                    if (idx >= 0 && !cursor.isNull(idx)) cursor.getString(idx) ?: "" else ""
+                } catch (_: Exception) {
+                    ""
                 }
                 val appId = cursor.getString(cursor.getColumnIndexOrThrow(COLUMN_APP_ID)) ?: ""
                 val appSecret = cursor.getString(cursor.getColumnIndexOrThrow(COLUMN_APP_SECRET)) ?: ""
@@ -112,8 +134,8 @@ class AccountDatabaseHelper(context: Context) :
                     null
                 }
 
-                val region = try { ShopeeRegion.valueOf(regionStr) } catch (e: Exception) { ShopeeRegion.VN }
-                val authType = try { AuthType.valueOf(authTypeStr) } catch (e: Exception) { AuthType.COOKIE }
+                val region = try { ShopeeRegion.valueOf(regionStr) } catch (_: Exception) { ShopeeRegion.VN }
+                val authType = try { AuthType.valueOf(authTypeStr) } catch (_: Exception) { AuthType.COOKIE }
 
                 list.add(
                     ShopeeAccount(
@@ -121,6 +143,8 @@ class AccountDatabaseHelper(context: Context) :
                         name = name,
                         cookieOrToken = cookie,
                         region = region,
+                        loginUsername = loginUser,
+                        loginPassword = loginPass,
                         appId = appId,
                         appSecret = appSecret,
                         authType = authType,
@@ -135,23 +159,39 @@ class AccountDatabaseHelper(context: Context) :
         return list
     }
 
+    fun getAccountById(accountId: Long): ShopeeAccount? {
+        return getAllAccounts().firstOrNull { it.id == accountId }
+    }
+
     fun insertAccount(account: ShopeeAccount): Long {
         val db = writableDatabase
 
         val cursor = db.rawQuery(
-            "SELECT $COLUMN_ID FROM $TABLE_ACCOUNTS WHERE $COLUMN_NAME = ? LIMIT 1",
+            "SELECT $COLUMN_ID, $COLUMN_COOKIE, $COLUMN_LOGIN_USERNAME, $COLUMN_LOGIN_PASSWORD FROM $TABLE_ACCOUNTS WHERE $COLUMN_NAME = ? LIMIT 1",
             arrayOf(account.name)
         )
         var existingId: Long? = null
+        var existingCookie = ""
+        var existingUser = ""
+        var existingPass = ""
         if (cursor.moveToFirst()) {
             existingId = cursor.getLong(0)
+            existingCookie = cursor.getString(1) ?: ""
+            existingUser = cursor.getString(2) ?: ""
+            existingPass = cursor.getString(3) ?: ""
         }
         cursor.close()
 
+        val resolvedCookie = account.cookieOrToken.ifBlank { existingCookie }
+        val resolvedUser = account.loginUsername.ifBlank { existingUser }
+        val resolvedPass = account.loginPassword.ifBlank { existingPass }
+
         val values = ContentValues().apply {
             put(COLUMN_NAME, account.name)
-            put(COLUMN_COOKIE, account.cookieOrToken)
+            put(COLUMN_COOKIE, resolvedCookie)
             put(COLUMN_REGION, account.region.name)
+            put(COLUMN_LOGIN_USERNAME, resolvedUser)
+            put(COLUMN_LOGIN_PASSWORD, resolvedPass)
             put(COLUMN_APP_ID, account.appId)
             put(COLUMN_APP_SECRET, account.appSecret)
             put(COLUMN_AUTH_TYPE, account.authType.name)
@@ -174,19 +214,31 @@ class AccountDatabaseHelper(context: Context) :
         try {
             for (account in accounts) {
                 val cursor = db.rawQuery(
-                    "SELECT $COLUMN_ID FROM $TABLE_ACCOUNTS WHERE $COLUMN_NAME = ? LIMIT 1",
+                    "SELECT $COLUMN_ID, $COLUMN_COOKIE, $COLUMN_LOGIN_USERNAME, $COLUMN_LOGIN_PASSWORD FROM $TABLE_ACCOUNTS WHERE $COLUMN_NAME = ? LIMIT 1",
                     arrayOf(account.name)
                 )
                 var existingId: Long? = null
+                var existingCookie = ""
+                var existingUser = ""
+                var existingPass = ""
                 if (cursor.moveToFirst()) {
                     existingId = cursor.getLong(0)
+                    existingCookie = cursor.getString(1) ?: ""
+                    existingUser = cursor.getString(2) ?: ""
+                    existingPass = cursor.getString(3) ?: ""
                 }
                 cursor.close()
 
+                val resolvedCookie = account.cookieOrToken.ifBlank { existingCookie }
+                val resolvedUser = account.loginUsername.ifBlank { existingUser }
+                val resolvedPass = account.loginPassword.ifBlank { existingPass }
+
                 val values = ContentValues().apply {
                     put(COLUMN_NAME, account.name)
-                    put(COLUMN_COOKIE, account.cookieOrToken)
+                    put(COLUMN_COOKIE, resolvedCookie)
                     put(COLUMN_REGION, account.region.name)
+                    put(COLUMN_LOGIN_USERNAME, resolvedUser)
+                    put(COLUMN_LOGIN_PASSWORD, resolvedPass)
                     put(COLUMN_APP_ID, account.appId)
                     put(COLUMN_APP_SECRET, account.appSecret)
                     put(COLUMN_AUTH_TYPE, account.authType.name)
@@ -216,6 +268,8 @@ class AccountDatabaseHelper(context: Context) :
             put(COLUMN_NAME, account.name)
             put(COLUMN_COOKIE, account.cookieOrToken)
             put(COLUMN_REGION, account.region.name)
+            put(COLUMN_LOGIN_USERNAME, account.loginUsername)
+            put(COLUMN_LOGIN_PASSWORD, account.loginPassword)
             put(COLUMN_APP_ID, account.appId)
             put(COLUMN_APP_SECRET, account.appSecret)
             put(COLUMN_AUTH_TYPE, account.authType.name)
@@ -223,6 +277,15 @@ class AccountDatabaseHelper(context: Context) :
             put(COLUMN_LAST_UPDATED, account.lastUpdated)
         }
         db.update(TABLE_ACCOUNTS, values, "$COLUMN_ID = ?", arrayOf(account.id.toString()))
+    }
+
+    fun updateAccountCookie(accountId: Long, newCookie: String) {
+        val db = writableDatabase
+        val values = ContentValues().apply {
+            put(COLUMN_COOKIE, newCookie)
+            put(COLUMN_STATUS, "Hoạt động")
+        }
+        db.update(TABLE_ACCOUNTS, values, "$COLUMN_ID = ?", arrayOf(accountId.toString()))
     }
 
     fun updateAccountVideoCount(accountId: Long, videoCount: Int) {
@@ -280,5 +343,21 @@ class AccountDatabaseHelper(context: Context) :
             put(COLUMN_R_ITEMS_SOLD, itemsSold)
         }
         db.insertWithOnConflict(TABLE_DAILY_REPORTS, null, values, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun updateDailyReportClicks(accountId: Long, reportDate: String, clicks: Int) {
+        val db = writableDatabase
+        val values = ContentValues().apply {
+            put(COLUMN_R_CLICKS, clicks)
+        }
+        val rows = db.update(
+            TABLE_DAILY_REPORTS,
+            values,
+            "$COLUMN_R_ACCOUNT_ID = ? AND $COLUMN_R_DATE = ?",
+            arrayOf(accountId.toString(), reportDate)
+        )
+        if (rows == 0 && clicks > 0) {
+            saveDailyReport(accountId, reportDate, 0L, clicks, 0, 0)
+        }
     }
 }

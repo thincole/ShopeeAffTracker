@@ -7,15 +7,17 @@ enum class ShopeeRegion(
     val affiliateDomain: String,
     val mainDomain: String,
     val creatorDomain: String,
+    val svDomain: String,
+    val appId: String,
     val domainSuffix: String,
     val timezoneOffset: String,
     val currencySymbol: String,
     val languageCode: String
 ) {
-    VN("VN", "Việt Nam 🇻🇳", "🇻🇳", "affiliate.shopee.vn", "shopee.vn", "creator.shopee.vn", "vn", "+0700", "VNĐ", "vi"),
-    PH("PH", "Philippines 🇵🇭", "🇵🇭", "affiliate.shopee.ph", "shopee.ph", "creator.shopee.ph", "ph", "+0800", "₱", "en"),
-    ID("ID", "Indonesia 🇮🇩", "🇮🇩", "affiliate.shopee.co.id", "shopee.co.id", "creator.shopee.co.id", "co.id", "+0700", "Rp", "id"),
-    MY("MY", "Malaysia 🇲🇾", "🇲🇾", "affiliate.shopee.com.my", "shopee.com.my", "creator.shopee.com.my", "com.my", "+0800", "RM", "en")
+    VN("VN", "Việt Nam 🇻🇳", "🇻🇳", "affiliate.shopee.vn", "shopee.vn", "creator.shopee.vn", "sv.shopee.vn", "com.shopee.vn", "vn", "+0700", "VNĐ", "vi"),
+    PH("PH", "Philippines 🇵🇭", "🇵🇭", "affiliate.shopee.ph", "shopee.ph", "creator.shopee.ph", "sv.shopee.ph", "com.shopee.ph", "ph", "+0800", "₱", "en"),
+    ID("ID", "Indonesia 🇮🇩", "🇮🇩", "affiliate.shopee.co.id", "shopee.co.id", "creator.shopee.co.id", "sv.shopee.co.id", "com.shopee.id", "co.id", "+0700", "Rp", "id"),
+    MY("MY", "Malaysia 🇲🇾", "🇲🇾", "affiliate.shopee.com.my", "shopee.com.my", "creator.shopee.com.my", "sv.shopee.com.my", "com.shopee.my", "com.my", "+0800", "RM", "en")
 }
 
 data class ShopeeAccount(
@@ -23,6 +25,8 @@ data class ShopeeAccount(
     val name: String,
     val cookieOrToken: String,
     val region: ShopeeRegion = ShopeeRegion.VN,
+    val loginUsername: String = "",
+    val loginPassword: String = "",
     val appId: String = "",
     val appSecret: String = "",
     val authType: AuthType = AuthType.COOKIE,
@@ -32,6 +36,21 @@ data class ShopeeAccount(
     val manualClicks: Int? = null,
     val manualOrders: Int? = null,
     val videoCount: Int? = null
+) {
+    val hasCredentials: Boolean
+        get() = loginUsername.isNotBlank() && loginPassword.isNotBlank()
+}
+
+data class PhoneSignConfig(
+    val enabled: Boolean = true,
+    val baseUrl: String = "https://sign.aptm.io.vn",
+    val apiKey: String = "ThinAPTM"
+)
+
+data class SilentRefreshResult(
+    val success: Boolean,
+    val updatedCookie: String? = null,
+    val message: String = ""
 )
 
 enum class AuthType {

@@ -40,15 +40,31 @@ actor LocalStorage {
         return store.accounts.sorted { $0.id < $1.id }
     }
 
+    func getAccountById(_ accountId: Int64) -> ShopeeAccount? {
+        return store.accounts.first { $0.id == accountId }
+    }
+
     @discardableResult
     func insertAccount(_ account: ShopeeAccount) -> Int64 {
         if let existingIndex = store.accounts.firstIndex(where: { $0.name == account.name }) {
-            let existingId = store.accounts[existingIndex].id
+            let existing = store.accounts[existingIndex]
             var updated = account
-            updated.id = existingId
+            updated.id = existing.id
+            if updated.cookieOrToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                updated.cookieOrToken = existing.cookieOrToken
+            }
+            if updated.loginUsername.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                updated.loginUsername = existing.loginUsername
+            }
+            if updated.loginPassword.isEmpty {
+                updated.loginPassword = existing.loginPassword
+            }
+            if updated.videoCount == nil {
+                updated.videoCount = existing.videoCount
+            }
             store.accounts[existingIndex] = updated
             persist()
-            return existingId
+            return existing.id
         } else {
             let newId = store.nextAccountId
             store.nextAccountId += 1
@@ -64,9 +80,21 @@ actor LocalStorage {
         var processed = 0
         for account in accounts {
             if let existingIndex = store.accounts.firstIndex(where: { $0.name == account.name }) {
-                let existingId = store.accounts[existingIndex].id
+                let existing = store.accounts[existingIndex]
                 var updated = account
-                updated.id = existingId
+                updated.id = existing.id
+                if updated.cookieOrToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    updated.cookieOrToken = existing.cookieOrToken
+                }
+                if updated.loginUsername.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    updated.loginUsername = existing.loginUsername
+                }
+                if updated.loginPassword.isEmpty {
+                    updated.loginPassword = existing.loginPassword
+                }
+                if updated.videoCount == nil {
+                    updated.videoCount = existing.videoCount
+                }
                 store.accounts[existingIndex] = updated
             } else {
                 let newId = store.nextAccountId
@@ -88,6 +116,14 @@ actor LocalStorage {
                 updated.videoCount = store.accounts[index].videoCount
             }
             store.accounts[index] = updated
+            persist()
+        }
+    }
+
+    func updateAccountCookie(accountId: Int64, newCookie: String) {
+        if let index = store.accounts.firstIndex(where: { $0.id == accountId }) {
+            store.accounts[index].cookieOrToken = newCookie
+            store.accounts[index].status = "Hoạt động"
             persist()
         }
     }
@@ -147,5 +183,22 @@ actor LocalStorage {
             itemsSold: itemsSold
         )
         persist()
+    }
+
+    func updateDailyReportClicks(accountId: Int64, reportDate: String, clicks: Int) {
+        let key = reportKey(accountId: accountId, reportDate: reportDate)
+        if let prev = store.dailyReports[key] {
+            store.dailyReports[key] = DailyReportRecord(
+                accountId: prev.accountId,
+                reportDate: prev.reportDate,
+                totalCommission: prev.totalCommission,
+                clickCount: clicks,
+                orderCount: prev.orderCount,
+                itemsSold: prev.itemsSold
+            )
+            persist()
+        } else if clicks > 0 {
+            saveDailyReport(accountId: accountId, reportDate: reportDate, commission: 0, clicks: clicks, orders: 0)
+        }
     }
 }

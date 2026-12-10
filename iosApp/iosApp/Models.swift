@@ -65,6 +65,24 @@ enum ShopeeRegion: String, CaseIterable, Codable, Identifiable, Hashable {
         }
     }
 
+    var svDomain: String {
+        switch self {
+        case .vn: return "sv.shopee.vn"
+        case .ph: return "sv.shopee.ph"
+        case .indonesia: return "sv.shopee.co.id"
+        case .my: return "sv.shopee.com.my"
+        }
+    }
+
+    var appId: String {
+        switch self {
+        case .vn: return "com.shopee.vn"
+        case .ph: return "com.shopee.ph"
+        case .indonesia: return "com.shopee.id"
+        case .my: return "com.shopee.my"
+        }
+    }
+
     var domainSuffix: String {
         switch self {
         case .vn: return "vn"
@@ -78,6 +96,13 @@ enum ShopeeRegion: String, CaseIterable, Codable, Identifiable, Hashable {
         switch self {
         case .vn, .indonesia: return "+0700"
         case .ph, .my: return "+0800"
+        }
+    }
+
+    var timezoneSeconds: Int {
+        switch self {
+        case .vn, .indonesia: return 7 * 3600
+        case .ph, .my: return 8 * 3600
         }
     }
 
@@ -111,17 +136,110 @@ enum ReportMode: String, Codable, Hashable {
     case CONVERSION
 }
 
+struct PhoneSignConfig: Equatable {
+    var enabled: Bool = true
+    var baseUrl: String = "https://sign.aptm.io.vn"
+    var apiKey: String = "ThinAPTM"
+}
+
+enum PhoneSignPrefs {
+    private static let keyEnabled = "phonesign_enabled"
+    private static let keyUrl = "phonesign_url"
+    private static let keyApiKey = "phonesign_api_key"
+
+    static func load() -> PhoneSignConfig {
+        let ud = UserDefaults.standard
+        let enabled = ud.object(forKey: keyEnabled) == nil ? true : ud.bool(forKey: keyEnabled)
+        let url = (ud.string(forKey: keyUrl) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let apiKey = (ud.string(forKey: keyApiKey) ?? "ThinAPTM").trimmingCharacters(in: .whitespacesAndNewlines)
+        return PhoneSignConfig(
+            enabled: enabled,
+            baseUrl: url.isEmpty ? "https://sign.aptm.io.vn" : url,
+            apiKey: apiKey
+        )
+    }
+
+    static func save(_ config: PhoneSignConfig) {
+        let ud = UserDefaults.standard
+        ud.set(config.enabled, forKey: keyEnabled)
+        ud.set(config.baseUrl.trimmingCharacters(in: .whitespacesAndNewlines), forKey: keyUrl)
+        ud.set(config.apiKey.trimmingCharacters(in: .whitespacesAndNewlines), forKey: keyApiKey)
+    }
+}
+
+struct SilentRefreshResult {
+    let success: Bool
+    let updatedCookie: String?
+    let message: String
+}
+
 struct ShopeeAccount: Identifiable, Codable, Equatable, Hashable {
     var id: Int64 = 0
     var name: String
     var cookieOrToken: String
     var region: ShopeeRegion = .vn
+    var loginUsername: String = ""
+    var loginPassword: String = ""
     var appId: String = ""
     var appSecret: String = ""
     var authType: AuthType = .COOKIE
     var status: String = "Hoạt động"
     var lastUpdated: String = ""
     var videoCount: Int? = nil
+
+    var hasCredentials: Bool {
+        !loginUsername.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        !loginPassword.isEmpty
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, cookieOrToken, region, loginUsername, loginPassword
+        case appId, appSecret, authType, status, lastUpdated, videoCount
+    }
+
+    init(
+        id: Int64 = 0,
+        name: String,
+        cookieOrToken: String,
+        region: ShopeeRegion = .vn,
+        loginUsername: String = "",
+        loginPassword: String = "",
+        appId: String = "",
+        appSecret: String = "",
+        authType: AuthType = .COOKIE,
+        status: String = "Hoạt động",
+        lastUpdated: String = "",
+        videoCount: Int? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.cookieOrToken = cookieOrToken
+        self.region = region
+        self.loginUsername = loginUsername
+        self.loginPassword = loginPassword
+        self.appId = appId
+        self.appSecret = appSecret
+        self.authType = authType
+        self.status = status
+        self.lastUpdated = lastUpdated
+        self.videoCount = videoCount
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(Int64.self, forKey: .id) ?? 0
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        cookieOrToken = try c.decodeIfPresent(String.self, forKey: .cookieOrToken) ?? ""
+        region = try c.decodeIfPresent(ShopeeRegion.self, forKey: .region) ?? .vn
+        loginUsername = try c.decodeIfPresent(String.self, forKey: .loginUsername) ?? ""
+        loginPassword = try c.decodeIfPresent(String.self, forKey: .loginPassword) ?? ""
+        appId = try c.decodeIfPresent(String.self, forKey: .appId) ?? ""
+        appSecret = try c.decodeIfPresent(String.self, forKey: .appSecret) ?? ""
+        authType = try c.decodeIfPresent(AuthType.self, forKey: .authType) ?? .COOKIE
+        status = try c.decodeIfPresent(String.self, forKey: .status) ?? "Hoạt động"
+        lastUpdated = try c.decodeIfPresent(String.self, forKey: .lastUpdated) ?? ""
+        videoCount = try c.decodeIfPresent(Int.self, forKey: .videoCount)
+    }
 }
 
 struct AccountCommissionDetail: Identifiable, Equatable {

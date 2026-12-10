@@ -48,7 +48,7 @@ struct ImportTxtSheet: View {
                     )
                 }
 
-                Text("Định dạng các dòng trong file TXT:\nuser|cookie hoặc user|cookie|VN")
+                Text("Định dạng mỗi dòng TXT:\n• name|cookie\n• name|cookie|PH\n• name|cookie|PH|user|pass\n• name||PH|user|pass (để Get Cookie)")
                     .font(.system(size: 12))
                     .foregroundColor(AppTheme.textSecondaryGray)
 

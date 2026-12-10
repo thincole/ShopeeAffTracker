@@ -86,7 +86,7 @@ fun ImportTxtDialog(
 
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
-                    text = "Định dạng các dòng trong file TXT: user|cookie",
+                    text = "Định dạng mỗi dòng TXT:\n• name|cookie\n• name|cookie|PH\n• name|cookie|PH|user|pass\n• name||PH|user|pass (để Get Cookie)",
                     fontSize = 12.sp,
                     color = Color.Gray
                 )
