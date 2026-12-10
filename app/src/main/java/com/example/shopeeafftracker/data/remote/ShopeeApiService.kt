@@ -26,6 +26,7 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 class ShopeeApiService {
 
@@ -103,27 +104,43 @@ class ShopeeApiService {
             return anchors
         }
 
+        fun hasRefreshTokens(map: Map<String, String>): Boolean {
+            fun valid(k: String): Boolean {
+                val v = map[k]
+                return !v.isNullOrBlank() && v != "-"
+            }
+            return valid("SPC_EC") || valid("SPC_R_T_ID") || valid("SPC_T_ID")
+        }
+
         fun extractCsrfToken(map: Map<String, String>): String = map["csrftoken"] ?: ""
     }
 
     private val client = OkHttpClient.Builder()
         .dispatcher(Dispatcher().apply {
-            maxRequests = 32
-            maxRequestsPerHost = 6
+            maxRequests = 48
+            maxRequestsPerHost = 12
         })
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .build()
+
+    private val fastRefreshClient = OkHttpClient.Builder()
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(5, TimeUnit.SECONDS)
         .followRedirects(false)
         .build()
 
     private val phoneSignClient = OkHttpClient.Builder()
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(7, TimeUnit.SECONDS)
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(6, TimeUnit.SECONDS)
         .build()
 
+    // Circuit-breaker: if PhoneSign fails, pause hitting it for 45s so bulk sync never stalls
+    private val phoneSignPauseUntilMs = AtomicLong(0L)
     private val closedMonthVideoCache = ConcurrentHashMap<String, Int>()
 
-    // --- PhoneSign Gateway (https://sign.aptm.io.vn/api/sign) ---
+    // --- PhoneSign Gateway (on-demand fallback when Shopee returns 418 / 90309999) ---
 
     suspend fun testPhoneSign(config: PhoneSignConfig): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         val base = config.baseUrl.trim().trimEnd('/')
@@ -142,6 +159,7 @@ class ShopeeApiService {
                 if (!resp.isSuccessful) {
                     return@withContext false to "HTTP ${resp.code}: ${body.take(80)}"
                 }
+                phoneSignPauseUntilMs.set(0L)
                 val root = try { JsonParser.parseString(body).asJsonObject } catch (_: Exception) { null }
                 val model = root?.get("model")?.asString ?: "PhoneSign"
                 val sdkLoaded = root?.get("sdk_loaded")?.asBoolean ?: true
@@ -162,6 +180,7 @@ class ShopeeApiService {
         config: PhoneSignConfig
     ): Map<String, String> {
         if (!config.enabled) return emptyMap()
+        if (System.currentTimeMillis() < phoneSignPauseUntilMs.get()) return emptyMap()
         val base = config.baseUrl.trim().trimEnd('/')
         if (base.isEmpty()) return emptyMap()
         return try {
@@ -180,7 +199,10 @@ class ShopeeApiService {
                 .build()
 
             phoneSignClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return emptyMap()
+                if (!resp.isSuccessful) {
+                    phoneSignPauseUntilMs.set(System.currentTimeMillis() + 45_000L)
+                    return emptyMap()
+                }
                 val text = resp.body?.string() ?: return emptyMap()
                 val root = JsonParser.parseString(text).asJsonObject
                 val source = when {
@@ -202,6 +224,7 @@ class ShopeeApiService {
                 out
             }
         } catch (_: Exception) {
+            phoneSignPauseUntilMs.set(System.currentTimeMillis() + 45_000L)
             emptyMap()
         }
     }
@@ -256,7 +279,40 @@ class ShopeeApiService {
         return false
     }
 
-    // --- Layer 1: Silent Cookie Auto-Refresh ---
+    /**
+     * Ultra-fast bulk refresh: single 5s GET to `shopee.{tld}/?is_from_login=true`
+     * ONLY if refresh tokens exist. Returns updated cookie ONLY when Shopee actually
+     * rotated SPC_ST / SPC_SI / SPC_EC — otherwise aborts immediately (<400ms).
+     */
+    private fun quickTryRotateCookie(account: ShopeeAccount): String? {
+        val cookieMap = parseCookieMap(account.cookieOrToken)
+        if (!hasRefreshTokens(cookieMap)) return null
+        val oldSt = cookieMap["SPC_ST"] ?: ""
+        val oldSi = cookieMap["SPC_SI"] ?: ""
+        val oldEc = cookieMap["SPC_EC"] ?: ""
+        return try {
+            val req = Request.Builder()
+                .url("https://${account.region.mainDomain}/?is_from_login=true")
+                .addHeader("Cookie", serializeCookieMap(cookieMap))
+                .addHeader("User-Agent", MOBILE_RN_UA)
+                .addHeader("Referer", "https://${account.region.mainDomain}/")
+                .get()
+                .build()
+            fastRefreshClient.newCall(req).execute().use { resp ->
+                val changed = mergeSetCookieHeaders(cookieMap, resp.headers("Set-Cookie"))
+                val rotatedAuth = changed && (
+                    (cookieMap["SPC_ST"] ?: "") != oldSt ||
+                    (cookieMap["SPC_SI"] ?: "") != oldSi ||
+                    (cookieMap["SPC_EC"] ?: "") != oldEc
+                )
+                if (rotatedAuth) serializeCookieMap(cookieMap) else null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    // --- Full Layer 1 Silent Refresh (used by per-account Get Cookie button) ---
 
     suspend fun silentRefreshCookie(
         account: ShopeeAccount,
@@ -272,7 +328,6 @@ class ShopeeApiService {
         var changed = false
 
         try {
-            // 1. Trigger Shopee session refresh endpoint
             val bridgeReq = Request.Builder()
                 .url("https://${region.mainDomain}/?is_from_login=true")
                 .addHeader("Cookie", serializeCookieMap(cookieMap))
@@ -280,68 +335,56 @@ class ShopeeApiService {
                 .addHeader("Referer", "https://${region.mainDomain}/")
                 .get()
                 .build()
-            client.newCall(bridgeReq).execute().use { resp ->
+            fastRefreshClient.newCall(bridgeReq).execute().use { resp ->
                 if (mergeSetCookieHeaders(cookieMap, resp.headers("Set-Cookie"))) {
                     changed = true
                 }
             }
 
-            // 2. Verify & refresh via affiliate /api/v3/user/profile
             val profUrl = "https://${region.affiliateDomain}/api/v3/user/profile"
-            val signed = signViaPhoneSign(profUrl, "", phoneSignConfig)
-            val profReq = buildAffiliateRequest(
+            var profReq = buildAffiliateRequest(
                 url = profUrl,
                 region = region,
                 cookieStr = serializeCookieMap(cookieMap),
                 csrfToken = extractCsrfToken(cookieMap),
-                signedHeaders = signed,
                 refererPath = "/dashboard/performance"
             )
-            client.newCall(profReq).execute().use { resp ->
-                if (mergeSetCookieHeaders(cookieMap, resp.headers("Set-Cookie"))) {
-                    changed = true
-                }
-                val body = resp.body?.string() ?: ""
-                val root = try { JsonParser.parseString(body).asJsonObject } catch (_: Exception) { null }
-                val code = root?.get("code")?.takeIf { it.isJsonPrimitive }?.asString?.toIntOrNull()
-                if (resp.isSuccessful && code == 0 && root.has("data") && root.get("data").isJsonObject) {
-                    val refreshed = serializeCookieMap(cookieMap)
-                    return@withContext SilentRefreshResult(
-                        success = true,
-                        updatedCookie = refreshed,
-                        message = if (changed) "Đã tự hồi cookie ngầm" else "Cookie vẫn còn sống"
+            var profCode = 0
+            var profBody = ""
+            fastRefreshClient.newCall(profReq).execute().use { resp ->
+                profCode = resp.code
+                if (mergeSetCookieHeaders(cookieMap, resp.headers("Set-Cookie"))) changed = true
+                profBody = resp.body?.string() ?: ""
+            }
+            var root = try { if (profBody.isNotBlank()) JsonParser.parseString(profBody).asJsonObject else null } catch (_: Exception) { null }
+
+            if (isRateLimited(profCode, root) && phoneSignConfig.enabled) {
+                val signed = signViaPhoneSign(profUrl, "", phoneSignConfig)
+                if (signed.isNotEmpty()) {
+                    profReq = buildAffiliateRequest(
+                        url = profUrl,
+                        region = region,
+                        cookieStr = serializeCookieMap(cookieMap),
+                        csrfToken = extractCsrfToken(cookieMap),
+                        signedHeaders = signed,
+                        refererPath = "/dashboard/performance"
                     )
+                    fastRefreshClient.newCall(profReq).execute().use { resp ->
+                        profCode = resp.code
+                        if (mergeSetCookieHeaders(cookieMap, resp.headers("Set-Cookie"))) changed = true
+                        profBody = resp.body?.string() ?: ""
+                    }
+                    root = try { if (profBody.isNotBlank()) JsonParser.parseString(profBody).asJsonObject else null } catch (_: Exception) { null }
                 }
             }
 
-            // 3. Fallback verify via sv.shopee.{tld}/api/v2/user/detail
-            val svReq = Request.Builder()
-                .url("https://${region.svDomain}/api/v2/user/detail")
-                .addHeader("Cookie", serializeCookieMap(cookieMap))
-                .addHeader("User-Agent", APP_NATIVE_UA)
-                .addHeader("Accept", "application/json")
-                .get()
-                .build()
-            client.newCall(svReq).execute().use { resp ->
-                if (mergeSetCookieHeaders(cookieMap, resp.headers("Set-Cookie"))) {
-                    changed = true
-                }
-                val body = resp.body?.string() ?: ""
-                val root = try { JsonParser.parseString(body).asJsonObject } catch (_: Exception) { null }
-                val code = root?.get("code")?.takeIf { it.isJsonPrimitive }?.asString?.toIntOrNull()
-                if (resp.isSuccessful && code == 0 && root.has("data") && root.get("data").isJsonObject) {
-                    val data = root.getAsJsonObject("data")
-                    val uid = data.get("shopee_user_id")?.takeIf { it.isJsonPrimitive }?.asString
-                        ?: data.get("user_id")?.takeIf { it.isJsonPrimitive }?.asString
-                    if (!uid.isNullOrBlank() && uid != "0") {
-                        cookieMap["SPC_U"] = uid
-                        return@withContext SilentRefreshResult(
-                            success = true,
-                            updatedCookie = serializeCookieMap(cookieMap),
-                            message = "Đã hồi phiên qua Shopee Video API"
-                        )
-                    }
-                }
+            val code = root?.get("code")?.takeIf { it.isJsonPrimitive }?.asString?.toIntOrNull()
+            if (profCode in 200..299 && code == 0 && root != null && root.has("data") && root.get("data").isJsonObject) {
+                return@withContext SilentRefreshResult(
+                    success = true,
+                    updatedCookie = serializeCookieMap(cookieMap),
+                    message = if (changed) "Đã tự hồi cookie ngầm" else "Cookie vẫn còn sống"
+                )
             }
 
             SilentRefreshResult(false, message = "Cookie hết hạn — mở đăng nhập để lấy mới")
@@ -399,7 +442,7 @@ class ShopeeApiService {
 
         var total = 0
         var zeroStreak = 0
-        val batchSize = 3
+        val batchSize = 4
         var idx = 0
 
         while (idx < monthEnds.size) {
@@ -449,7 +492,6 @@ class ShopeeApiService {
             }
 
             idx = batchEnd
-            if (idx < monthEnds.size) delay(150L)
         }
 
         if (cookieDirty) onCookieUpdated?.invoke(serializeCookieMap(cookieMap))
@@ -470,31 +512,49 @@ class ShopeeApiService {
 
         for (path in listOf("/api/v3/dashboard/detail", "/api/v1/dashboard/detail")) {
             val url = "https://${account.region.affiliateDomain}$path?start_time=$startSec&end_time=$endSec"
-            val signed = signViaPhoneSign(url, "", phoneSignConfig)
-            val req = buildAffiliateRequest(
+            var req = buildAffiliateRequest(
                 url = url,
                 region = account.region,
                 cookieStr = serializeCookieMap(cookieMap),
                 csrfToken = extractCsrfToken(cookieMap),
-                signedHeaders = signed,
                 refererPath = "/dashboard/performance"
             )
             try {
+                var code = 0
+                var body = ""
                 client.newCall(req).execute().use { resp ->
+                    code = resp.code
                     if (mergeSetCookieHeaders(cookieMap, resp.headers("Set-Cookie"))) dirty = true
-                    val body = resp.body?.string() ?: ""
-                    if (resp.isSuccessful && body.isNotBlank()) {
-                        val root = JsonParser.parseString(body).asJsonObject
-                        if (root.get("code")?.asInt == 0 && root.has("data") && root.get("data").isJsonObject) {
-                            val d = root.getAsJsonObject("data")
-                            val keys = listOf("clicks", "click_count", "total_clicks", "click_sum", "clicks_sum", "item_click_count")
-                            for (k in keys) {
-                                val v = d.get(k)?.takeIf { it.isJsonPrimitive }?.asString?.toIntOrNull()
-                                if (v != null) {
-                                    if (dirty) onCookieUpdated?.invoke(serializeCookieMap(cookieMap))
-                                    return@withContext v
-                                }
-                            }
+                    body = resp.body?.string() ?: ""
+                }
+                var root = try { if (body.isNotBlank()) JsonParser.parseString(body).asJsonObject else null } catch (_: Exception) { null }
+                if (isRateLimited(code, root) && phoneSignConfig.enabled) {
+                    val signed = signViaPhoneSign(url, "", phoneSignConfig)
+                    if (signed.isNotEmpty()) {
+                        req = buildAffiliateRequest(
+                            url = url,
+                            region = account.region,
+                            cookieStr = serializeCookieMap(cookieMap),
+                            csrfToken = extractCsrfToken(cookieMap),
+                            signedHeaders = signed,
+                            refererPath = "/dashboard/performance"
+                        )
+                        client.newCall(req).execute().use { resp ->
+                            code = resp.code
+                            if (mergeSetCookieHeaders(cookieMap, resp.headers("Set-Cookie"))) dirty = true
+                            body = resp.body?.string() ?: ""
+                        }
+                        root = try { if (body.isNotBlank()) JsonParser.parseString(body).asJsonObject else null } catch (_: Exception) { null }
+                    }
+                }
+                if (code in 200..299 && root != null && root.get("code")?.asInt == 0 && root.has("data") && root.get("data").isJsonObject) {
+                    val d = root.getAsJsonObject("data")
+                    val keys = listOf("clicks", "click_count", "total_clicks", "click_sum", "clicks_sum", "item_click_count")
+                    for (k in keys) {
+                        val v = d.get(k)?.takeIf { it.isJsonPrimitive }?.asString?.toIntOrNull()
+                        if (v != null) {
+                            if (dirty) onCookieUpdated?.invoke(serializeCookieMap(cookieMap))
+                            return@withContext v
                         }
                     }
                 }
@@ -548,7 +608,7 @@ class ShopeeApiService {
     ): Pair<Int?, List<String>> {
         val first = fetchCreatorMonthlyVideoTotal(endDate, cookie, region)
         if (first.first != null) return first
-        delay(250L)
+        delay(200L)
         return fetchCreatorMonthlyVideoTotal(endDate, cookie, region)
     }
 
@@ -594,7 +654,7 @@ class ShopeeApiService {
         }
     }
 
-    // --- Commission Sync (Default: Commission ONLY + PhoneSign + Set-Cookie write-back + Silent Refresh) ---
+    // --- Fast Commission Sync: Direct FIRST, PhoneSign ONLY on 418 fallback + Early Page Exit ---
 
     suspend fun fetchAccountCommission(
         account: ShopeeAccount,
@@ -616,12 +676,12 @@ class ShopeeApiService {
 
         val first = fetchViaConversionReport(account, reportDate, phoneSignConfig, onCookieUpdated)
 
-        // If cookie looks dead, attempt Layer 1 Silent Refresh ONCE before declaring Die Cookie
+        // Fast silent rotate ONLY if cookie died AND actually contains refresh tokens
         if (first.status == "Die Cookie") {
-            val refreshed = silentRefreshCookie(account, phoneSignConfig)
-            if (refreshed.success && !refreshed.updatedCookie.isNullOrBlank()) {
-                onCookieUpdated?.invoke(refreshed.updatedCookie)
-                val updatedAcc = account.copy(cookieOrToken = refreshed.updatedCookie)
+            val rotated = quickTryRotateCookie(account)
+            if (!rotated.isNullOrBlank()) {
+                onCookieUpdated?.invoke(rotated)
+                val updatedAcc = account.copy(cookieOrToken = rotated)
                 return@withContext fetchViaConversionReport(updatedAcc, reportDate, phoneSignConfig, onCookieUpdated)
             }
         }
@@ -654,17 +714,20 @@ class ShopeeApiService {
             var filteredOrders = 0
 
             do {
-                val url = "https://${account.region.affiliateDomain}/api/v3/report/list?start_time=$startSec&end_time=$endSec&page_num=$pageNum&page_size=$pageSize"
-                val signedHeaders = signViaPhoneSign(url, "", phoneSignConfig)
+                // Include both start_time/end_time and purchase_time_s/purchase_time_e
+                val url = "https://${account.region.affiliateDomain}/api/v3/report/list" +
+                    "?start_time=$startSec&end_time=$endSec" +
+                    "&purchase_time_s=$startSec&purchase_time_e=$endSec" +
+                    "&page_num=$pageNum&page_size=$pageSize"
 
+                // DIRECT FIRST (0ms PhoneSign overhead on normal requests)
                 var httpCode = 0
                 var jsonStr = ""
                 var request = buildAffiliateRequest(
                     url = url,
                     region = account.region,
                     cookieStr = serializeCookieMap(cookieMap),
-                    csrfToken = extractCsrfToken(cookieMap),
-                    signedHeaders = signedHeaders
+                    csrfToken = extractCsrfToken(cookieMap)
                 )
 
                 client.newCall(request).execute().use { response ->
@@ -681,16 +744,16 @@ class ShopeeApiService {
                     null
                 }
 
-                // Retry once with fresh PhoneSign SAP headers on 418 / 90309999
+                // Fallback to PhoneSign /api/sign ONLY if Shopee actually returned 418 / 90309999
                 if (isRateLimited(httpCode, root) && phoneSignConfig.enabled) {
-                    val retrySigned = signViaPhoneSign(url, "", phoneSignConfig)
-                    if (retrySigned.isNotEmpty()) {
+                    val signed = signViaPhoneSign(url, "", phoneSignConfig)
+                    if (signed.isNotEmpty()) {
                         request = buildAffiliateRequest(
                             url = url,
                             region = account.region,
                             cookieStr = serializeCookieMap(cookieMap),
                             csrfToken = extractCsrfToken(cookieMap),
-                            signedHeaders = retrySigned
+                            signedHeaders = signed
                         )
                         client.newCall(request).execute().use { response ->
                             httpCode = response.code
@@ -716,7 +779,7 @@ class ShopeeApiService {
                         totalCommission = 0L,
                         currencySymbol = account.region.currencySymbol,
                         status = "418 - Chờ",
-                        errorMessage = "Shopee giới hạn tần suất (chưa chết cookie)"
+                        errorMessage = "Shopee giới hạn tần suất"
                     )
                 }
 
@@ -765,9 +828,11 @@ class ShopeeApiService {
                 val list = if (data.has("list") && data.get("list").isJsonArray) data.getAsJsonArray("list") else null
                 if (list == null || list.size() == 0) break
 
+                var maxPurchaseTimeInPage = 0L
                 for (elem in list) {
                     val item = elem.asJsonObject
                     val purchaseTime = item.get("purchase_time")?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L
+                    if (purchaseTime > maxPurchaseTimeInPage) maxPurchaseTimeInPage = purchaseTime
                     val checkoutStatus = item.get("checkout_status")?.takeIf { it.isJsonPrimitive }?.asString ?: ""
 
                     if (purchaseTime in startSec..endSec && checkoutStatus != "Invalid") {
@@ -782,6 +847,9 @@ class ShopeeApiService {
                         filteredNetCommRaw += itemComm
                     }
                 }
+
+                // Early exit: if every item on this page is strictly older than startSec, stop paginating
+                if (maxPurchaseTimeInPage in 1 until startSec) break
 
                 pageNum++
             } while ((pageNum - 1) * pageSize < totalCount && pageNum <= 15)

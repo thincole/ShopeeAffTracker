@@ -166,14 +166,32 @@ final class MainViewModel: ObservableObject {
         let signCfg = phoneSignConfig
 
         isLoading = true
-        statusBanner = "Đang đồng bộ hoa hồng \(targetMarket.code)..."
         await loadAccounts()
+        let cached = await repository.getCachedSummaryReport(
+            reportDate: targetDate,
+            marketFilter: targetMarket
+        )
+        guard !Task.isCancelled,
+              selectedReportDate == targetDate,
+              selectedMarketFilter == targetMarket else {
+            return
+        }
+        summaryReport = cached
+        statusBanner = "Hoa hồng \(targetMarket.code): 0/\(cached.totalAccounts)..."
+
         let report = await repository.getSummaryReport(
             reportDate: targetDate,
             mode: targetMode,
             marketFilter: targetMarket,
             phoneSignConfig: signCfg,
-            includeVideoCount: false
+            includeVideoCount: false,
+            onProgress: { [weak self] done, total, partial in
+                guard let self = self,
+                      self.selectedReportDate == targetDate,
+                      self.selectedMarketFilter == targetMarket else { return }
+                self.summaryReport = partial
+                self.statusBanner = "Hoa hồng \(targetMarket.code): \(done)/\(total)..."
+            }
         )
         guard !Task.isCancelled,
               selectedReportDate == targetDate,

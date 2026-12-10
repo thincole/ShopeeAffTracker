@@ -237,7 +237,7 @@ struct ContentView: View {
     // MARK: - Sections
 
     private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.7"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.8"
     }
 
     private var headerSection: some View {
@@ -667,8 +667,11 @@ private struct PhoneSignSettingsSheet: View {
     var body: some View {
         NavigationView {
             Form {
-                Section(header: Text("Ký số anti-bot (PhoneSign)")) {
-                    Toggle("Bật ký số PhoneSign (/api/sign)", isOn: $enabled)
+                Section(
+                    header: Text("Ký số anti-bot (PhoneSign)"),
+                    footer: Text("Gọi trực tiếp Shopee trước (~200ms). Chỉ gọi PhoneSign dự phòng khi dính 418 để không làm chậm đồng bộ.")
+                ) {
+                    Toggle("Bật dự phòng PhoneSign (chống 418)", isOn: $enabled)
                         .tint(AppTheme.shopeeOrange)
 
                     TextField("URL Gateway", text: $baseUrl)

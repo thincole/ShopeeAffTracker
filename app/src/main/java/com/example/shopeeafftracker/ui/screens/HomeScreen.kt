@@ -548,8 +548,8 @@ private fun PhoneSignSettingsDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Bật ký số PhoneSign", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                        Text("Gọi /api/sign (~30ms) chống 418", fontSize = 12.sp, color = TextSecondaryGray)
+                        Text("Bật dự phòng PhoneSign", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Text("Tự động ký dự phòng khi dính 418 (không làm chậm đồng bộ)", fontSize = 12.sp, color = TextSecondaryGray)
                     }
                     Switch(
                         checked = enabled,

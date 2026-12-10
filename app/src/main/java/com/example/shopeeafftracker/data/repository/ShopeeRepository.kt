@@ -12,14 +12,19 @@ import com.example.shopeeafftracker.data.remote.ShopeeApiService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 class ShopeeRepository(
     private val dbHelper: AccountDatabaseHelper,
@@ -90,56 +95,115 @@ class ShopeeRepository(
     }
 
     /**
-     * Default summary sync: COMMISSION ONLY (includeVideoCount = false) so we never
-     * hammer creator.shopee.* on routine refreshes and maximize cookie longevity.
+     * Load cached daily report immediately so UI shows last known numbers
+     * instead of flashing 0 while live refresh runs.
+     */
+    suspend fun getCachedSummaryReport(
+        reportDate: String,
+        marketFilter: ShopeeRegion? = null
+    ): SummaryCommissionReport = withContext(Dispatchers.IO) {
+        val allAccounts = dbHelper.getAllAccounts()
+        val accounts = if (marketFilter != null) allAccounts.filter { it.region == marketFilter } else allAccounts
+        val details = accounts.map { acc ->
+            val stored = dbHelper.getDailyReport(acc.id, acc.name, reportDate)
+            stored?.copy(
+                currencySymbol = acc.region.currencySymbol,
+                videoCount = acc.videoCount
+            ) ?: AccountCommissionDetail(
+                accountId = acc.id,
+                accountName = acc.name,
+                reportDate = reportDate,
+                totalCommission = 0L,
+                currencySymbol = acc.region.currencySymbol,
+                videoCount = acc.videoCount,
+                status = if (acc.cookieOrToken.isBlank()) "Chưa dán Cookie" else acc.status
+            )
+        }
+        SummaryCommissionReport(
+            reportDate = reportDate,
+            totalCommission = details.sumOf { it.totalCommission },
+            reconciledPayment = 0L,
+            receivedPayment = 0L,
+            totalAccounts = accounts.size,
+            lastUpdatedTime = "",
+            accountDetails = details
+        )
+    }
+
+    /**
+     * Fast sliding worker pool (8 concurrent slots, zero chunk barrier, zero artificial sleep)
+     * with progressive callback so UI updates smoothly as accounts finish.
      */
     suspend fun getSummaryReport(
         reportDate: String,
         mode: ReportMode,
         marketFilter: ShopeeRegion? = null,
         phoneSignConfig: PhoneSignConfig = PhoneSignConfig(),
-        includeVideoCount: Boolean = false
+        includeVideoCount: Boolean = false,
+        onProgress: ((done: Int, total: Int, partial: SummaryCommissionReport) -> Unit)? = null
     ): SummaryCommissionReport = withContext(Dispatchers.IO) {
         val allAccounts = dbHelper.getAllAccounts()
         val accounts = if (marketFilter != null) allAccounts.filter { it.region == marketFilter } else allAccounts
-        val details = mutableListOf<AccountCommissionDetail>()
+        val totalCount = accounts.size
 
-        // Paced chunks of 3 (gentle on Shopee anti-bot)
-        val chunkedAccounts = accounts.chunked(3)
-        for ((chunkIdx, chunk) in chunkedAccounts.withIndex()) {
-            val deferreds = chunk.map { account ->
+        // Pre-fill map with cached values so partial snapshots stay complete
+        val resultsById = ConcurrentHashMap<Long, AccountCommissionDetail>()
+        for (acc in accounts) {
+            val cached = dbHelper.getDailyReport(acc.id, acc.name, reportDate)
+            resultsById[acc.id] = cached?.copy(
+                currencySymbol = acc.region.currencySymbol,
+                videoCount = acc.videoCount
+            ) ?: AccountCommissionDetail(
+                accountId = acc.id,
+                accountName = acc.name,
+                reportDate = reportDate,
+                totalCommission = 0L,
+                currencySymbol = acc.region.currencySymbol,
+                videoCount = acc.videoCount,
+                status = if (acc.cookieOrToken.isBlank()) "Chưa dán Cookie" else "Đang tải..."
+            )
+        }
+
+        val semaphore = Semaphore(8)
+        val completed = AtomicInteger(0)
+
+        fun buildSnapshot(): SummaryCommissionReport {
+            val ordered = accounts.mapNotNull { resultsById[it.id] }
+            val stamp = SimpleDateFormat("HH:mm dd-MM", Locale.getDefault()).format(Date())
+            return SummaryCommissionReport(
+                reportDate = reportDate,
+                totalCommission = ordered.sumOf { it.totalCommission },
+                reconciledPayment = ordered.sumOf { it.reconciledPayment },
+                receivedPayment = 0L,
+                totalAccounts = totalCount,
+                lastUpdatedTime = stamp,
+                accountDetails = ordered
+            )
+        }
+
+        coroutineScope {
+            accounts.map { account ->
                 async {
-                    fetchSingleAccountInternal(
-                        account = account,
-                        reportDate = reportDate,
-                        mode = mode,
-                        phoneSignConfig = phoneSignConfig,
-                        includeVideoCount = includeVideoCount
-                    )
+                    semaphore.withPermit {
+                        val detail = fetchSingleAccountInternal(
+                            account = account,
+                            reportDate = reportDate,
+                            mode = mode,
+                            phoneSignConfig = phoneSignConfig,
+                            includeVideoCount = includeVideoCount
+                        )
+                        resultsById[account.id] = detail
+                        val doneNow = completed.incrementAndGet()
+                        if (onProgress != null && (doneNow % 3 == 0 || doneNow == totalCount)) {
+                            onProgress(doneNow, totalCount, buildSnapshot())
+                        }
+                    }
                 }
-            }
-            details.addAll(deferreds.awaitAll())
-            if (chunkIdx < chunkedAccounts.size - 1) {
-                delay(350L)
-            }
+            }.awaitAll()
         }
 
         refreshAccountsList()
-
-        val totalCommission = details.sumOf { it.totalCommission }
-        val reconciledPayment = details.sumOf { it.reconciledPayment }
-        val timeFormat = SimpleDateFormat("HH:mm dd-MM", Locale.getDefault())
-        val lastUpdated = timeFormat.format(Date())
-
-        SummaryCommissionReport(
-            reportDate = reportDate,
-            totalCommission = totalCommission,
-            reconciledPayment = reconciledPayment,
-            receivedPayment = 0L,
-            totalAccounts = accounts.size,
-            lastUpdatedTime = lastUpdated,
-            accountDetails = details
-        )
+        buildSnapshot()
     }
 
     suspend fun fetchSingleAccountReport(
@@ -159,10 +223,6 @@ class ShopeeRepository(
         detail
     }
 
-    /**
-     * ON-DEMAND ONLY: Fetch Video count (creator.shopee.*) + Clicks (affiliate dashboard)
-     * for one account.
-     */
     suspend fun fetchSingleAccountVideoAndClicks(
         account: ShopeeAccount,
         reportDate: String,
@@ -188,9 +248,6 @@ class ShopeeRepository(
         liveVideoCount to liveClicks
     }
 
-    /**
-     * ON-DEMAND ONLY: Fetch Video count + Clicks for all accounts in the active market.
-     */
     suspend fun refreshMarketVideoAndClicks(
         reportDate: String,
         marketFilter: ShopeeRegion,
@@ -198,21 +255,29 @@ class ShopeeRepository(
         onProgress: ((done: Int, total: Int) -> Unit)? = null
     ): Pair<Int, Int> = withContext(Dispatchers.IO) {
         val accounts = dbHelper.getAllAccounts().filter { it.region == marketFilter }
-        var ok = 0
-        var fail = 0
-        for ((index, account) in accounts.withIndex()) {
-            onProgress?.invoke(index, accounts.size)
-            if (account.cookieOrToken.isBlank()) {
-                fail++
-                continue
-            }
-            val (video, clicks) = fetchSingleAccountVideoAndClicks(account, reportDate, phoneSignConfig)
-            if (video != null || clicks != null) ok++ else fail++
-            if (index < accounts.size - 1) delay(350L)
+        val total = accounts.size
+        val semaphore = Semaphore(4)
+        val done = AtomicInteger(0)
+        val ok = AtomicInteger(0)
+        val fail = AtomicInteger(0)
+
+        coroutineScope {
+            accounts.map { account ->
+                async {
+                    semaphore.withPermit {
+                        if (account.cookieOrToken.isBlank()) {
+                            fail.incrementAndGet()
+                        } else {
+                            val (video, clicks) = fetchSingleAccountVideoAndClicks(account, reportDate, phoneSignConfig)
+                            if (video != null || clicks != null) ok.incrementAndGet() else fail.incrementAndGet()
+                        }
+                        onProgress?.invoke(done.incrementAndGet(), total)
+                    }
+                }
+            }.awaitAll()
         }
-        onProgress?.invoke(accounts.size, accounts.size)
         refreshAccountsList()
-        ok to fail
+        ok.get() to fail.get()
     }
 
     private suspend fun fetchSingleAccountInternal(
@@ -276,7 +341,6 @@ class ShopeeRepository(
             )
         }
 
-        // Preserve accurate failure status ("Die Cookie", "418 - Chờ", "Lỗi mạng")
         val storedReport = dbHelper.getDailyReport(account.id, account.name, reportDate)
         return if (storedReport != null) {
             storedReport.copy(

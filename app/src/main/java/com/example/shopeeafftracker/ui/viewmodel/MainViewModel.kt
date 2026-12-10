@@ -208,12 +208,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             try {
+                // Show cached totals immediately so screen never flashes 0
+                val cached = repository.getCachedSummaryReport(targetDate, targetMarket)
+                if (_uiState.value.selectedReportDate == targetDate &&
+                    _uiState.value.selectedMarketFilter == targetMarket
+                ) {
+                    _uiState.update { it.copy(summaryReport = cached) }
+                }
+
                 val report = repository.getSummaryReport(
                     reportDate = targetDate,
                     mode = targetMode,
                     marketFilter = targetMarket,
                     phoneSignConfig = signCfg,
-                    includeVideoCount = false
+                    includeVideoCount = false,
+                    onProgress = { done, total, partial ->
+                        if (_uiState.value.selectedReportDate == targetDate &&
+                            _uiState.value.selectedMarketFilter == targetMarket
+                        ) {
+                            _uiState.update {
+                                it.copy(
+                                    summaryReport = partial,
+                                    statusBanner = "Hoa hồng ${targetMarket.code}: $done/$total..."
+                                )
+                            }
+                        }
+                    }
                 )
                 if (_uiState.value.selectedReportDate == targetDate &&
                     _uiState.value.selectedMarketFilter == targetMarket

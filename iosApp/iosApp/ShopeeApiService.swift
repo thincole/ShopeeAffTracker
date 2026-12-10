@@ -21,25 +21,38 @@ final class ShopeeApiService: @unchecked Sendable {
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
 
     private let session: URLSession
+    private let fastRefreshSession: URLSession
     private let signSession: URLSession
     private let noRedirectDelegate = NoRedirectDelegate()
     private let cacheLock = NSLock()
     private var closedMonthVideoCache: [String: Int] = [:]
+    // Circuit-breaker: if PhoneSign fails, pause hitting it for 45s so bulk sync never stalls
+    private var phoneSignPauseUntil: Date = .distantPast
 
     init() {
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 14
-        config.timeoutIntervalForResource = 40
-        config.httpMaximumConnectionsPerHost = 6
+        config.timeoutIntervalForRequest = 8
+        config.timeoutIntervalForResource = 25
+        config.httpMaximumConnectionsPerHost = 12
         config.httpShouldSetCookies = false
         config.httpCookieAcceptPolicy = .never
         config.httpCookieStorage = nil
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         self.session = URLSession(configuration: config, delegate: noRedirectDelegate, delegateQueue: nil)
 
+        let fastCfg = URLSessionConfiguration.ephemeral
+        fastCfg.timeoutIntervalForRequest = 4
+        fastCfg.timeoutIntervalForResource = 5
+        fastCfg.httpMaximumConnectionsPerHost = 10
+        fastCfg.httpShouldSetCookies = false
+        fastCfg.httpCookieAcceptPolicy = .never
+        fastCfg.httpCookieStorage = nil
+        fastCfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        self.fastRefreshSession = URLSession(configuration: fastCfg, delegate: noRedirectDelegate, delegateQueue: nil)
+
         let signCfg = URLSessionConfiguration.ephemeral
-        signCfg.timeoutIntervalForRequest = 5
-        signCfg.timeoutIntervalForResource = 8
+        signCfg.timeoutIntervalForRequest = 4
+        signCfg.timeoutIntervalForResource = 6
         signCfg.httpShouldSetCookies = false
         signCfg.httpCookieAcceptPolicy = .never
         self.signSession = URLSession(configuration: signCfg)
@@ -115,7 +128,34 @@ final class ShopeeApiService: @unchecked Sendable {
         return out
     }
 
-    // MARK: - PhoneSign Gateway (https://sign.aptm.io.vn/api/sign)
+    static func hasRefreshTokens(_ map: [String: String]) -> Bool {
+        func valid(_ key: String) -> Bool {
+            guard let v = map[key] else { return false }
+            let trimmed = v.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !trimmed.isEmpty && trimmed != "-"
+        }
+        return valid("SPC_EC") || valid("SPC_R_T_ID") || valid("SPC_T_ID")
+    }
+
+    private func isPhoneSignPaused() -> Bool {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        return Date() < phoneSignPauseUntil
+    }
+
+    private func pausePhoneSign(seconds: TimeInterval = 45) {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        phoneSignPauseUntil = Date().addingTimeInterval(seconds)
+    }
+
+    private func resetPhoneSignPause() {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        phoneSignPauseUntil = .distantPast
+    }
+
+    // MARK: - PhoneSign Gateway (on-demand fallback when Shopee returns 418 / 90309999)
 
     func testPhoneSign(config: PhoneSignConfig) async -> (Bool, String) {
         let base = config.baseUrl.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -136,6 +176,7 @@ final class ShopeeApiService: @unchecked Sendable {
             if !(200...299).contains(http.statusCode) {
                 return (false, "HTTP \(http.statusCode)")
             }
+            resetPhoneSignPause()
             if let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
                 let model = parseString(root["model"]) ?? "PhoneSign"
                 let sdkLoaded = (root["sdk_loaded"] as? Bool) ?? true
@@ -154,7 +195,7 @@ final class ShopeeApiService: @unchecked Sendable {
         body: String = "",
         config: PhoneSignConfig
     ) async -> [String: String] {
-        guard config.enabled else { return [:] }
+        guard config.enabled, !isPhoneSignPaused() else { return [:] }
         let base = config.baseUrl.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard !base.isEmpty, let url = URL(string: "\(base)/api/sign") else { return [:] }
 
@@ -172,6 +213,7 @@ final class ShopeeApiService: @unchecked Sendable {
             let (data, resp) = try await signSession.data(for: req)
             guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
                   let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                pausePhoneSign()
                 return [:]
             }
             let source = (root["data"] as? [String: Any])
@@ -192,6 +234,7 @@ final class ShopeeApiService: @unchecked Sendable {
             }
             return signed
         } catch {
+            pausePhoneSign()
             return [:]
         }
     }
@@ -248,7 +291,42 @@ final class ShopeeApiService: @unchecked Sendable {
         return false
     }
 
-    // MARK: - Layer 1 Silent Cookie Auto-Refresh
+    /// Ultra-fast bulk refresh: single 5s GET to `shopee.{tld}/?is_from_login=true`
+    /// ONLY if refresh tokens exist. Returns updated cookie ONLY when Shopee actually
+    /// rotated SPC_ST / SPC_SI / SPC_EC — otherwise aborts immediately.
+    private func quickTryRotateCookie(account: ShopeeAccount) async -> String? {
+        var (order, map) = Self.parseCookieMap(account.cookieOrToken)
+        guard Self.hasRefreshTokens(map) else { return nil }
+        let oldSt = map["SPC_ST"] ?? ""
+        let oldSi = map["SPC_SI"] ?? ""
+        let oldEc = map["SPC_EC"] ?? ""
+
+        guard let bridgeUrl = URL(string: "https://\(account.region.mainDomain)/?is_from_login=true") else {
+            return nil
+        }
+        var req = URLRequest(url: bridgeUrl)
+        req.httpMethod = "GET"
+        req.httpShouldHandleCookies = false
+        req.setValue(Self.serializeCookieMap(order: order, map: map), forHTTPHeaderField: "Cookie")
+        req.setValue(Self.mobileRnUserAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue("https://\(account.region.mainDomain)/", forHTTPHeaderField: "Referer")
+
+        do {
+            let (_, resp) = try await fastRefreshSession.data(for: req)
+            guard let http = resp as? HTTPURLResponse else { return nil }
+            let changed = Self.mergeSetCookies(from: http, url: bridgeUrl, order: &order, map: &map)
+            let rotatedAuth = changed && (
+                (map["SPC_ST"] ?? "") != oldSt ||
+                (map["SPC_SI"] ?? "") != oldSi ||
+                (map["SPC_EC"] ?? "") != oldEc
+            )
+            return rotatedAuth ? Self.serializeCookieMap(order: order, map: map) : nil
+        } catch {
+            return nil
+        }
+    }
+
+    // MARK: - Full Layer 1 Silent Cookie Refresh (used by per-account Get Cookie button)
 
     func silentRefreshCookie(
         account: ShopeeAccount,
@@ -272,7 +350,7 @@ final class ShopeeApiService: @unchecked Sendable {
                 bridgeReq.setValue(Self.serializeCookieMap(order: order, map: map), forHTTPHeaderField: "Cookie")
                 bridgeReq.setValue(Self.mobileRnUserAgent, forHTTPHeaderField: "User-Agent")
                 bridgeReq.setValue("https://\(region.mainDomain)/", forHTTPHeaderField: "Referer")
-                let (_, resp) = try await session.data(for: bridgeReq)
+                let (_, resp) = try await fastRefreshSession.data(for: bridgeReq)
                 if let http = resp as? HTTPURLResponse {
                     if Self.mergeSetCookies(from: http, url: bridgeUrl, order: &order, map: &map) {
                         changed = true
@@ -280,61 +358,55 @@ final class ShopeeApiService: @unchecked Sendable {
                 }
             }
 
-            // 2. Verify via affiliate /api/v3/user/profile
+            // 2. Verify via affiliate /api/v3/user/profile (DIRECT FIRST, PhoneSign only on 418)
             if let profUrl = URL(string: "https://\(region.affiliateDomain)/api/v3/user/profile") {
-                let signed = await signViaPhoneSign(targetUrl: profUrl.absoluteString, config: phoneSignConfig)
-                let req = makeAffiliateRequest(
+                var req = makeAffiliateRequest(
                     url: profUrl,
                     region: region,
                     cookieStr: Self.serializeCookieMap(order: order, map: map),
                     csrfToken: map["csrftoken"] ?? "",
-                    signedHeaders: signed,
                     refererPath: "/dashboard/performance"
                 )
-                let (data, resp) = try await session.data(for: req)
+                var (data, resp) = try await fastRefreshSession.data(for: req)
+                var statusCode = (resp as? HTTPURLResponse)?.statusCode ?? 0
                 if let http = resp as? HTTPURLResponse {
                     if Self.mergeSetCookies(from: http, url: profUrl, order: &order, map: &map) {
                         changed = true
                     }
-                    if (200...299).contains(http.statusCode),
-                       let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                       parseInt(root["code"]) == 0,
-                       root["data"] is [String: Any] {
-                        return SilentRefreshResult(
-                            success: true,
-                            updatedCookie: Self.serializeCookieMap(order: order, map: map),
-                            message: changed ? "Đã tự hồi cookie ngầm" : "Cookie vẫn còn sống"
+                }
+                var root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+
+                if isRateLimited(httpStatus: statusCode, root: root) && phoneSignConfig.enabled {
+                    let signed = await signViaPhoneSign(targetUrl: profUrl.absoluteString, config: phoneSignConfig)
+                    if !signed.isEmpty {
+                        req = makeAffiliateRequest(
+                            url: profUrl,
+                            region: region,
+                            cookieStr: Self.serializeCookieMap(order: order, map: map),
+                            csrfToken: map["csrftoken"] ?? "",
+                            signedHeaders: signed,
+                            refererPath: "/dashboard/performance"
                         )
+                        (data, resp) = try await fastRefreshSession.data(for: req)
+                        statusCode = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                        if let http = resp as? HTTPURLResponse {
+                            if Self.mergeSetCookies(from: http, url: profUrl, order: &order, map: &map) {
+                                changed = true
+                            }
+                        }
+                        root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
                     }
                 }
-            }
 
-            // 3. Fallback verify via sv.shopee.{tld}/api/v2/user/detail
-            if let svUrl = URL(string: "https://\(region.svDomain)/api/v2/user/detail") {
-                var svReq = URLRequest(url: svUrl)
-                svReq.httpMethod = "GET"
-                svReq.httpShouldHandleCookies = false
-                svReq.setValue(Self.serializeCookieMap(order: order, map: map), forHTTPHeaderField: "Cookie")
-                svReq.setValue(Self.appNativeUserAgent, forHTTPHeaderField: "User-Agent")
-                svReq.setValue("application/json", forHTTPHeaderField: "Accept")
-                let (data, resp) = try await session.data(for: svReq)
-                if let http = resp as? HTTPURLResponse {
-                    _ = Self.mergeSetCookies(from: http, url: svUrl, order: &order, map: &map)
-                    if (200...299).contains(http.statusCode),
-                       let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                       parseInt(root["code"]) == 0,
-                       let d = root["data"] as? [String: Any] {
-                        let uid = parseString(d["shopee_user_id"]) ?? parseString(d["user_id"]) ?? ""
-                        if !uid.isEmpty && uid != "0" {
-                            if map["SPC_U"] == nil { order.append("SPC_U") }
-                            map["SPC_U"] = uid
-                            return SilentRefreshResult(
-                                success: true,
-                                updatedCookie: Self.serializeCookieMap(order: order, map: map),
-                                message: "Đã hồi phiên qua Shopee Video API"
-                            )
-                        }
-                    }
+                if (200...299).contains(statusCode),
+                   let rootObj = root,
+                   parseInt(rootObj["code"]) == 0,
+                   rootObj["data"] is [String: Any] {
+                    return SilentRefreshResult(
+                        success: true,
+                        updatedCookie: Self.serializeCookieMap(order: order, map: map),
+                        message: changed ? "Đã tự hồi cookie ngầm" : "Cookie vẫn còn sống"
+                    )
                 }
             }
 
@@ -481,30 +553,53 @@ final class ShopeeApiService: @unchecked Sendable {
         for path in ["/api/v3/dashboard/detail", "/api/v1/dashboard/detail"] {
             let urlStr = "https://\(account.region.affiliateDomain)\(path)?start_time=\(startSec)&end_time=\(endSec)"
             guard let url = URL(string: urlStr) else { continue }
-            let signed = await signViaPhoneSign(targetUrl: urlStr, config: phoneSignConfig)
-            let req = makeAffiliateRequest(
+            var req = makeAffiliateRequest(
                 url: url,
                 region: account.region,
                 cookieStr: Self.serializeCookieMap(order: order, map: map),
                 csrfToken: map["csrftoken"] ?? "",
-                signedHeaders: signed,
                 refererPath: "/dashboard/performance"
             )
             do {
-                let (data, resp) = try await session.data(for: req)
+                var (data, resp) = try await session.data(for: req)
+                var httpStatus = (resp as? HTTPURLResponse)?.statusCode ?? 0
                 if let http = resp as? HTTPURLResponse {
                     if Self.mergeSetCookies(from: http, url: url, order: &order, map: &map) {
                         dirty = true
                     }
-                    if (200...299).contains(http.statusCode),
-                       let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                       parseInt(root["code"]) == 0,
-                       let d = root["data"] as? [String: Any] {
-                        for k in ["clicks", "click_count", "total_clicks", "click_sum", "clicks_sum", "item_click_count"] {
-                            if let v = parseInt(d[k]) {
-                                if dirty { await onCookieUpdated?(Self.serializeCookieMap(order: order, map: map)) }
-                                return v
+                }
+                var root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+
+                if isRateLimited(httpStatus: httpStatus, root: root) && phoneSignConfig.enabled {
+                    let signed = await signViaPhoneSign(targetUrl: urlStr, config: phoneSignConfig)
+                    if !signed.isEmpty {
+                        req = makeAffiliateRequest(
+                            url: url,
+                            region: account.region,
+                            cookieStr: Self.serializeCookieMap(order: order, map: map),
+                            csrfToken: map["csrftoken"] ?? "",
+                            signedHeaders: signed,
+                            refererPath: "/dashboard/performance"
+                        )
+                        (data, resp) = try await session.data(for: req)
+                        httpStatus = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                        if let http = resp as? HTTPURLResponse {
+                            if Self.mergeSetCookies(from: http, url: url, order: &order, map: &map) {
+                                dirty = true
                             }
+                        }
+                        root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+                    }
+                }
+
+                if (200...299).contains(httpStatus),
+                   let rootObj = root,
+                   parseInt(rootObj["code"]) == 0,
+                   let d = rootObj["data"] as? [String: Any] {
+                    for k in ["clicks", "click_count", "total_clicks", "click_sum", "clicks_sum", "item_click_count"] {
+                        if let v = parseInt(d[k]) {
+                            if dirty { await onCookieUpdated?(Self.serializeCookieMap(order: order, map: map)) }
+                            return v
                         }
                     }
                 }
@@ -626,7 +721,7 @@ final class ShopeeApiService: @unchecked Sendable {
         }
     }
 
-    // MARK: - Commission Sync (Default: Commission ONLY + PhoneSign + Set-Cookie write-back + Silent Refresh)
+    // MARK: - Fast Commission Sync (Direct FIRST, PhoneSign ONLY on 418 fallback + Early Page Exit)
 
     func fetchAccountCommission(
         account: ShopeeAccount,
@@ -654,12 +749,12 @@ final class ShopeeApiService: @unchecked Sendable {
             onCookieUpdated: onCookieUpdated
         )
 
+        // Fast silent rotate ONLY if cookie died AND actually contains refresh tokens
         if first.status == "Die Cookie" {
-            let refreshed = await silentRefreshCookie(account: account, phoneSignConfig: phoneSignConfig)
-            if refreshed.success, let newCookie = refreshed.updatedCookie, !newCookie.isEmpty {
-                await onCookieUpdated?(newCookie)
+            if let rotated = await quickTryRotateCookie(account: account), !rotated.isEmpty {
+                await onCookieUpdated?(rotated)
                 var updatedAcc = account
-                updatedAcc.cookieOrToken = newCookie
+                updatedAcc.cookieOrToken = rotated
                 return await fetchViaConversionReport(
                     account: updatedAcc,
                     reportDateStr: reportDate,
@@ -690,16 +785,15 @@ final class ShopeeApiService: @unchecked Sendable {
 
         do {
             repeat {
-                let urlStr = "https://\(account.region.affiliateDomain)/api/v3/report/list?start_time=\(startSec)&end_time=\(endSec)&page_num=\(pageNum)&page_size=\(pageSize)"
+                let urlStr = "https://\(account.region.affiliateDomain)/api/v3/report/list?start_time=\(startSec)&end_time=\(endSec)&purchase_time_s=\(startSec)&purchase_time_e=\(endSec)&page_num=\(pageNum)&page_size=\(pageSize)"
                 guard let url = URL(string: urlStr) else { break }
 
-                let signed = await signViaPhoneSign(targetUrl: urlStr, config: phoneSignConfig)
+                // DIRECT FIRST (0ms PhoneSign overhead on normal requests)
                 var request = makeAffiliateRequest(
                     url: url,
                     region: account.region,
                     cookieStr: Self.serializeCookieMap(order: cookieOrder, map: cookieMap),
-                    csrfToken: cookieMap["csrftoken"] ?? "",
-                    signedHeaders: signed
+                    csrfToken: cookieMap["csrftoken"] ?? ""
                 )
 
                 var (data, response) = try await session.data(for: request)
@@ -711,7 +805,7 @@ final class ShopeeApiService: @unchecked Sendable {
                 }
                 var root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
 
-                // Retry once with fresh PhoneSign SAP headers on 418 / 90309999
+                // Fallback to PhoneSign /api/sign ONLY if Shopee actually returned 418 / 90309999
                 if isRateLimited(httpStatus: httpStatus, root: root) && phoneSignConfig.enabled {
                     let retrySigned = await signViaPhoneSign(targetUrl: urlStr, config: phoneSignConfig)
                     if !retrySigned.isEmpty {
@@ -793,8 +887,12 @@ final class ShopeeApiService: @unchecked Sendable {
                     break
                 }
 
+                var maxPurchaseTimeInPage: Int64 = 0
                 for item in list {
                     let purchaseTime = parseInt64(item["purchase_time"])
+                    if purchaseTime > maxPurchaseTimeInPage {
+                        maxPurchaseTimeInPage = purchaseTime
+                    }
                     let checkoutStatus = parseString(item["checkout_status"]) ?? ""
 
                     if purchaseTime >= startSec && purchaseTime <= endSec && checkoutStatus != "Invalid" {
@@ -808,6 +906,11 @@ final class ShopeeApiService: @unchecked Sendable {
                         let itemComm = max(max(mcnComm, brandComm), max(netComm, estComm))
                         filteredNetCommRaw += itemComm
                     }
+                }
+
+                // Early exit: if every item on this page is strictly older than startSec, stop paginating
+                if maxPurchaseTimeInPage > 0 && maxPurchaseTimeInPage < startSec {
+                    break
                 }
 
                 pageNum += 1

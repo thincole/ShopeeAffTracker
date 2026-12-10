@@ -27,7 +27,6 @@ actor LocalStorage {
 
     private func persist() {
         let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted]
         guard let data = try? encoder.encode(store) else { return }
         try? data.write(to: fileURL, options: [.atomic])
     }

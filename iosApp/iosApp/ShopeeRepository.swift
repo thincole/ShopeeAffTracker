@@ -59,13 +59,11 @@ final class ShopeeRepository: @unchecked Sendable {
         return res
     }
 
-    /// Default sync: COMMISSION ONLY (includeVideoCount = false) to protect cookies.
-    func getSummaryReport(
+    /// Load cached daily report immediately so UI shows last known numbers
+    /// instead of flashing 0 while live refresh runs.
+    func getCachedSummaryReport(
         reportDate: String,
-        mode: ReportMode,
-        marketFilter: ShopeeRegion? = nil,
-        phoneSignConfig: PhoneSignConfig = PhoneSignConfig(),
-        includeVideoCount: Bool = false
+        marketFilter: ShopeeRegion? = nil
     ) async -> SummaryCommissionReport {
         let allAccounts = await storage.getAllAccounts()
         let accounts: [ShopeeAccount]
@@ -75,56 +73,177 @@ final class ShopeeRepository: @unchecked Sendable {
             accounts = allAccounts
         }
 
-        var allDetails: [AccountCommissionDetail] = []
-        let chunkSize = 3
+        var details: [AccountCommissionDetail] = []
+        details.reserveCapacity(accounts.count)
+        for acc in accounts {
+            if let stored = await storage.getDailyReport(
+                accountId: acc.id,
+                accountName: acc.name,
+                currencySymbol: acc.region.currencySymbol,
+                reportDate: reportDate
+            ) {
+                details.append(AccountCommissionDetail(
+                    accountId: stored.accountId,
+                    accountName: stored.accountName,
+                    reportDate: stored.reportDate,
+                    totalCommission: stored.totalCommission,
+                    currencySymbol: acc.region.currencySymbol,
+                    reconciledPayment: stored.reconciledPayment,
+                    clickCount: stored.clickCount,
+                    orderCount: stored.orderCount,
+                    itemsSoldCount: stored.itemsSoldCount,
+                    videoCount: acc.videoCount,
+                    status: stored.status,
+                    errorMessage: stored.errorMessage
+                ))
+            } else {
+                let hasCookie = !acc.cookieOrToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                details.append(AccountCommissionDetail(
+                    accountId: acc.id,
+                    accountName: acc.name,
+                    reportDate: reportDate,
+                    totalCommission: 0,
+                    currencySymbol: acc.region.currencySymbol,
+                    videoCount: acc.videoCount,
+                    status: hasCookie ? acc.status : "Chưa dán Cookie"
+                ))
+            }
+        }
 
-        var startIndex = 0
-        while startIndex < accounts.count {
-            let endIndex = min(startIndex + chunkSize, accounts.count)
-            let chunk = Array(accounts[startIndex..<endIndex])
+        let totalCommission = details.reduce(Int64(0)) { $0 + $1.totalCommission }
+        return SummaryCommissionReport(
+            reportDate: reportDate,
+            totalCommission: totalCommission,
+            reconciledPayment: 0,
+            receivedPayment: 0,
+            totalAccounts: accounts.count,
+            lastUpdatedTime: "",
+            isPaymentLoading: false,
+            accountDetails: details
+        )
+    }
 
-            let chunkResults = await withTaskGroup(of: (Int, AccountCommissionDetail).self) { group -> [AccountCommissionDetail] in
-                for (offset, account) in chunk.enumerated() {
+    /// Fast sliding worker pool (8 concurrent slots, zero chunk barrier, zero artificial sleep)
+    /// with progressive callback so UI updates smoothly as accounts finish.
+    func getSummaryReport(
+        reportDate: String,
+        mode: ReportMode,
+        marketFilter: ShopeeRegion? = nil,
+        phoneSignConfig: PhoneSignConfig = PhoneSignConfig(),
+        includeVideoCount: Bool = false,
+        onProgress: (@MainActor (Int, Int, SummaryCommissionReport) -> Void)? = nil
+    ) async -> SummaryCommissionReport {
+        let allAccounts = await storage.getAllAccounts()
+        let accounts: [ShopeeAccount]
+        if let filter = marketFilter {
+            accounts = allAccounts.filter { $0.region == filter }
+        } else {
+            accounts = allAccounts
+        }
+        let totalCount = accounts.count
+
+        // Pre-fill map with cached values so partial snapshots stay complete
+        var resultsById: [Int64: AccountCommissionDetail] = [:]
+        resultsById.reserveCapacity(totalCount)
+        for acc in accounts {
+            if let cached = await storage.getDailyReport(
+                accountId: acc.id,
+                accountName: acc.name,
+                currencySymbol: acc.region.currencySymbol,
+                reportDate: reportDate
+            ) {
+                resultsById[acc.id] = AccountCommissionDetail(
+                    accountId: cached.accountId,
+                    accountName: cached.accountName,
+                    reportDate: cached.reportDate,
+                    totalCommission: cached.totalCommission,
+                    currencySymbol: acc.region.currencySymbol,
+                    reconciledPayment: cached.reconciledPayment,
+                    clickCount: cached.clickCount,
+                    orderCount: cached.orderCount,
+                    itemsSoldCount: cached.itemsSoldCount,
+                    videoCount: acc.videoCount,
+                    status: cached.status,
+                    errorMessage: cached.errorMessage
+                )
+            } else {
+                let hasCookie = !acc.cookieOrToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                resultsById[acc.id] = AccountCommissionDetail(
+                    accountId: acc.id,
+                    accountName: acc.name,
+                    reportDate: reportDate,
+                    totalCommission: 0,
+                    currencySymbol: acc.region.currencySymbol,
+                    videoCount: acc.videoCount,
+                    status: hasCookie ? "Đang tải..." : "Chưa dán Cookie"
+                )
+            }
+        }
+
+        func buildSnapshot(_ results: [Int64: AccountCommissionDetail]) -> SummaryCommissionReport {
+            let ordered = accounts.compactMap { results[$0.id] }
+            let totalCommission = ordered.reduce(Int64(0)) { $0 + $1.totalCommission }
+            let reconciledPayment = ordered.reduce(Int64(0)) { $0 + $1.reconciledPayment }
+            return SummaryCommissionReport(
+                reportDate: reportDate,
+                totalCommission: totalCommission,
+                reconciledPayment: reconciledPayment,
+                receivedPayment: 0,
+                totalAccounts: totalCount,
+                lastUpdatedTime: AppFormatters.currentTimestampString(),
+                isPaymentLoading: false,
+                accountDetails: ordered
+            )
+        }
+
+        let maxConcurrent = 8
+        var nextIndex = 0
+        var doneCount = 0
+
+        await withTaskGroup(of: (Int64, AccountCommissionDetail).self) { group in
+            let initialCount = min(maxConcurrent, totalCount)
+            while nextIndex < initialCount {
+                let acc = accounts[nextIndex]
+                nextIndex += 1
+                group.addTask {
+                    let detail = await self.fetchOrFallback(
+                        account: acc,
+                        reportDate: reportDate,
+                        mode: mode,
+                        phoneSignConfig: phoneSignConfig,
+                        includeVideoCount: includeVideoCount
+                    )
+                    return (acc.id, detail)
+                }
+            }
+
+            for await (accId, detail) in group {
+                resultsById[accId] = detail
+                doneCount += 1
+
+                if !Task.isCancelled && nextIndex < totalCount {
+                    let nextAcc = accounts[nextIndex]
+                    nextIndex += 1
                     group.addTask {
-                        let detail = await self.fetchOrFallback(
-                            account: account,
+                        let d = await self.fetchOrFallback(
+                            account: nextAcc,
                             reportDate: reportDate,
                             mode: mode,
                             phoneSignConfig: phoneSignConfig,
                             includeVideoCount: includeVideoCount
                         )
-                        return (offset, detail)
+                        return (nextAcc.id, d)
                     }
                 }
 
-                var ordered = [(Int, AccountCommissionDetail)]()
-                for await pair in group {
-                    ordered.append(pair)
+                if !Task.isCancelled, let cb = onProgress, (doneCount % 3 == 0 || doneCount == totalCount) {
+                    let snapshot = buildSnapshot(resultsById)
+                    await cb(doneCount, totalCount, snapshot)
                 }
-                return ordered.sorted { $0.0 < $1.0 }.map { $0.1 }
-            }
-
-            allDetails.append(contentsOf: chunkResults)
-            startIndex = endIndex
-            if startIndex < accounts.count {
-                try? await Task.sleep(nanoseconds: 350_000_000)
             }
         }
 
-        let totalCommission = allDetails.reduce(Int64(0)) { $0 + $1.totalCommission }
-        let reconciledPayment = allDetails.reduce(Int64(0)) { $0 + $1.reconciledPayment }
-        let lastUpdated = AppFormatters.currentTimestampString()
-
-        return SummaryCommissionReport(
-            reportDate: reportDate,
-            totalCommission: totalCommission,
-            reconciledPayment: reconciledPayment,
-            receivedPayment: 0,
-            totalAccounts: accounts.count,
-            lastUpdatedTime: lastUpdated,
-            isPaymentLoading: false,
-            accountDetails: allDetails
-        )
+        return buildSnapshot(resultsById)
     }
 
     func fetchSingleAccountReport(
@@ -176,7 +295,7 @@ final class ShopeeRepository: @unchecked Sendable {
         return (liveVideo, liveClicks)
     }
 
-    /// ON-DEMAND ONLY: Fetch Video count + Clicks for active market.
+    /// ON-DEMAND ONLY: Fetch Video count + Clicks for active market (4-worker sliding pool).
     func refreshMarketVideoAndClicks(
         reportDate: String,
         marketFilter: ShopeeRegion,
@@ -185,28 +304,55 @@ final class ShopeeRepository: @unchecked Sendable {
     ) async -> (Int, Int) {
         let allAccounts = await storage.getAllAccounts()
         let accounts = allAccounts.filter { $0.region == marketFilter }
+        let total = accounts.count
         var ok = 0
         var fail = 0
-        for (idx, account) in accounts.enumerated() {
-            if let cb = onProgress {
-                await cb(idx, accounts.count)
+        var done = 0
+        var nextIndex = 0
+        let maxConcurrent = 4
+
+        await withTaskGroup(of: Bool.self) { group in
+            let initialCount = min(maxConcurrent, total)
+            while nextIndex < initialCount {
+                let acc = accounts[nextIndex]
+                nextIndex += 1
+                group.addTask {
+                    if acc.cookieOrToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        return false
+                    }
+                    let (v, c) = await self.fetchSingleAccountVideoAndClicks(
+                        account: acc,
+                        reportDate: reportDate,
+                        phoneSignConfig: phoneSignConfig
+                    )
+                    return v != nil || c != nil
+                }
             }
-            if account.cookieOrToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                fail += 1
-                continue
+
+            for await succeeded in group {
+                if succeeded { ok += 1 } else { fail += 1 }
+                done += 1
+
+                if nextIndex < total {
+                    let nextAcc = accounts[nextIndex]
+                    nextIndex += 1
+                    group.addTask {
+                        if nextAcc.cookieOrToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            return false
+                        }
+                        let (v, c) = await self.fetchSingleAccountVideoAndClicks(
+                            account: nextAcc,
+                            reportDate: reportDate,
+                            phoneSignConfig: phoneSignConfig
+                        )
+                        return v != nil || c != nil
+                    }
+                }
+
+                if let cb = onProgress {
+                    await cb(done, total)
+                }
             }
-            let (v, c) = await fetchSingleAccountVideoAndClicks(
-                account: account,
-                reportDate: reportDate,
-                phoneSignConfig: phoneSignConfig
-            )
-            if v != nil || c != nil { ok += 1 } else { fail += 1 }
-            if idx < accounts.count - 1 {
-                try? await Task.sleep(nanoseconds: 350_000_000)
-            }
-        }
-        if let cb = onProgress {
-            await cb(accounts.count, accounts.count)
         }
         return (ok, fail)
     }
