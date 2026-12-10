@@ -998,7 +998,7 @@ final class ShopeeApiService: @unchecked Sendable {
                     errorMessage: "Không tải được Sheet (HTTP \(http.statusCode))"
                 )
             }
-            let body = String(data: data, encoding: .utf8) ?? ""
+            let body = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
             let head = body.trimmingCharacters(in: .whitespacesAndNewlines).prefix(64).lowercased()
             if body.isEmpty || head.hasPrefix("<!doctype") || head.hasPrefix("<html") {
                 return SheetCredentialParseResult(
@@ -1015,7 +1015,7 @@ final class ShopeeApiService: @unchecked Sendable {
                     success: false,
                     rows: [],
                     defaultPassword: "Khoa01@c",
-                    errorMessage: "Sheet không có đủ dòng dữ liệu"
+                    errorMessage: "Sheet không có đủ dòng dữ liệu (\(rows.count) dòng, \(data.count) bytes)"
                 )
             }
 
@@ -1124,53 +1124,59 @@ final class ShopeeApiService: @unchecked Sendable {
     }
 
     private func parseCsvRows(_ content: String) -> [[String]] {
+        // Iterate UnicodeScalars (NOT Character!) because Swift treats "\r\n" as a single grapheme Character.
         let cleaned = content.hasPrefix("\u{FEFF}") ? String(content.dropFirst()) : content
-        let chars = Array(cleaned)
-        let len = chars.count
+        let scalars = Array(cleaned.unicodeScalars)
+        let len = scalars.count
         var rows: [[String]] = []
         var currentRow: [String] = []
-        var field = ""
+        var fieldScalars = String.UnicodeScalarView()
         var inQuotes = false
         var i = 0
 
+        let quote: UnicodeScalar = "\""
+        let comma: UnicodeScalar = ","
+        let cr: UnicodeScalar = "\r"
+        let lf: UnicodeScalar = "\n"
+
         while i < len {
-            let c = chars[i]
+            let s = scalars[i]
             if inQuotes {
-                if c == "\"" {
-                    if i + 1 < len && chars[i + 1] == "\"" {
-                        field.append("\"")
+                if s == quote {
+                    if i + 1 < len && scalars[i + 1] == quote {
+                        fieldScalars.append(quote)
                         i += 1
                     } else {
                         inQuotes = false
                     }
                 } else {
-                    field.append(c)
+                    fieldScalars.append(s)
                 }
             } else {
-                if c == "\"" {
+                if s == quote {
                     inQuotes = true
-                } else if c == "," {
-                    currentRow.append(field)
-                    field = ""
-                } else if c == "\r" {
-                    if i + 1 < len && chars[i + 1] == "\n" { i += 1 }
-                    currentRow.append(field)
-                    field = ""
+                } else if s == comma {
+                    currentRow.append(String(fieldScalars))
+                    fieldScalars.removeAll(keepingCapacity: true)
+                } else if s == cr {
+                    if i + 1 < len && scalars[i + 1] == lf { i += 1 }
+                    currentRow.append(String(fieldScalars))
+                    fieldScalars.removeAll(keepingCapacity: true)
                     rows.append(currentRow)
                     currentRow = []
-                } else if c == "\n" {
-                    currentRow.append(field)
-                    field = ""
+                } else if s == lf {
+                    currentRow.append(String(fieldScalars))
+                    fieldScalars.removeAll(keepingCapacity: true)
                     rows.append(currentRow)
                     currentRow = []
                 } else {
-                    field.append(c)
+                    fieldScalars.append(s)
                 }
             }
             i += 1
         }
-        if !field.isEmpty || !currentRow.isEmpty {
-            currentRow.append(field)
+        if !fieldScalars.isEmpty || !currentRow.isEmpty {
+            currentRow.append(String(fieldScalars))
             rows.append(currentRow)
         }
         return rows

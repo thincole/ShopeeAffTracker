@@ -250,7 +250,7 @@ struct ContentView: View {
     // MARK: - Sections
 
     private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.9"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.10"
     }
 
     private var headerSection: some View {
