@@ -1,107 +1,263 @@
 package com.example.shopeeafftracker.ui.screens
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.shopeeafftracker.data.model.GoogleSheetSyncConfig
 import com.example.shopeeafftracker.data.model.ShopeeRegion
 import com.example.shopeeafftracker.ui.theme.ShopeeOrange
+import com.example.shopeeafftracker.ui.theme.ShopeeRed
+import com.example.shopeeafftracker.ui.theme.TextPrimaryDark
+import com.example.shopeeafftracker.ui.theme.TextSecondaryGray
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ImportTxtDialog(
     initialRegion: ShopeeRegion = ShopeeRegion.VN,
+    initialSheetConfig: GoogleSheetSyncConfig = GoogleSheetSyncConfig(),
+    isSyncingSheet: Boolean = false,
+    sheetSyncStatus: String = "",
     onDismiss: () -> Unit,
-    onConfirmSelectFile: (ShopeeRegion) -> Unit
+    onConfirmSelectFile: (ShopeeRegion) -> Unit,
+    onSyncGoogleSheet: (GoogleSheetSyncConfig, ShopeeRegion) -> Unit
 ) {
+    var activeTab by remember { mutableIntStateOf(0) } // 0 = Google Sheet, 1 = File .TXT
     var selectedRegion by remember { mutableStateOf(initialRegion) }
     var regionDropdownExpanded by remember { mutableStateOf(false) }
 
+    var sheetUrl by remember { mutableStateOf(initialSheetConfig.sheetUrl) }
+    var defaultPass by remember { mutableStateOf(initialSheetConfig.defaultPassword) }
+    var onlyExisting by remember { mutableStateOf(initialSheetConfig.onlyExisting) }
+
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isSyncingSheet) onDismiss() },
         title = {
             Text(
-                text = "📥 Nhập Tài Khoản Từ File .TXT",
+                text = "📥 Nhập TK / Google Sheet",
                 fontWeight = FontWeight.Bold,
                 fontSize = 18.sp
             )
         },
         text = {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = "Thị trường cho danh sách tài khoản trong file:",
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 13.sp
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-
-                ExposedDropdownMenuBox(
-                    expanded = regionDropdownExpanded,
-                    onExpandedChange = { regionDropdownExpanded = !regionDropdownExpanded },
-                    modifier = Modifier.fillMaxWidth()
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+            ) {
+                // Mode tabs: Google Sheet vs File .TXT
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFFF3F4F6))
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    OutlinedTextField(
-                        value = selectedRegion.displayName,
-                        onValueChange = {},
-                        readOnly = true,
-                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = regionDropdownExpanded) },
-                        modifier = Modifier.menuAnchor().fillMaxWidth(),
-                        colors = ExposedDropdownMenuDefaults.outlinedTextFieldColors()
-                    )
-                    ExposedDropdownMenu(
-                        expanded = regionDropdownExpanded,
-                        onDismissRequest = { regionDropdownExpanded = false }
-                    ) {
-                        ShopeeRegion.entries.forEach { regionOption ->
-                            DropdownMenuItem(
-                                text = { Text(regionOption.displayName) },
-                                onClick = {
-                                    selectedRegion = regionOption
-                                    regionDropdownExpanded = false
-                                }
+                    listOf("Google Sheet (U/P)" to 0, "File .TXT" to 1).forEach { (label, idx) ->
+                        val selected = activeTab == idx
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (selected) ShopeeOrange else Color.Transparent)
+                                .clickable(enabled = !isSyncingSheet) { activeTab = idx }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (selected) Color.White else TextPrimaryDark
                             )
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
-                Text(
-                    text = "Định dạng mỗi dòng TXT:\n• name|cookie\n• name|cookie|PH\n• name|cookie|PH|user|pass\n• name||PH|user|pass (để Get Cookie)",
-                    fontSize = 12.sp,
-                    color = Color.Gray
-                )
+                Spacer(modifier = Modifier.height(12.dp))
+
+                if (activeTab == 0) {
+                    OutlinedTextField(
+                        value = sheetUrl,
+                        onValueChange = { sheetUrl = it },
+                        label = { Text("Link Google Sheet") },
+                        singleLine = false,
+                        maxLines = 3,
+                        enabled = !isSyncingSheet,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    OutlinedTextField(
+                        value = defaultPass,
+                        onValueChange = { defaultPass = it },
+                        label = { Text("Pass mặc định (trống = đọc ô D2)") },
+                        placeholder = { Text("Khoa01@c") },
+                        singleLine = true,
+                        enabled = !isSyncingSheet,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Chỉ cập nhật TK đã có",
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.sp,
+                                color = TextPrimaryDark
+                            )
+                            Text(
+                                text = "Giữ nguyên cookie, tự khớp PH/MY/ID/VN",
+                                fontSize = 11.sp,
+                                color = TextSecondaryGray
+                            )
+                        }
+                        Switch(
+                            checked = onlyExisting,
+                            onCheckedChange = { onlyExisting = it },
+                            enabled = !isSyncingSheet,
+                            colors = SwitchDefaults.colors(checkedTrackColor = ShopeeOrange)
+                        )
+                    }
+
+                    if (sheetSyncStatus.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = sheetSyncStatus,
+                            fontSize = 12.sp,
+                            color = if (sheetSyncStatus.startsWith("Đã nạp")) Color(0xFF15803D) else ShopeeRed
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "Thị trường cho danh sách tài khoản trong file:",
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    ExposedDropdownMenuBox(
+                        expanded = regionDropdownExpanded,
+                        onExpandedChange = { regionDropdownExpanded = !regionDropdownExpanded },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OutlinedTextField(
+                            value = selectedRegion.displayName,
+                            onValueChange = {},
+                            readOnly = true,
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = regionDropdownExpanded) },
+                            modifier = Modifier.menuAnchor().fillMaxWidth(),
+                            colors = ExposedDropdownMenuDefaults.outlinedTextFieldColors()
+                        )
+                        ExposedDropdownMenu(
+                            expanded = regionDropdownExpanded,
+                            onDismissRequest = { regionDropdownExpanded = false }
+                        ) {
+                            ShopeeRegion.entries.forEach { regionOption ->
+                                DropdownMenuItem(
+                                    text = { Text(regionOption.displayName) },
+                                    onClick = {
+                                        selectedRegion = regionOption
+                                        regionDropdownExpanded = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = "Định dạng mỗi dòng TXT:\n• name|cookie\n• name|cookie|PH\n• name|cookie|PH|user|pass\n• name||PH|user|pass (để Get Cookie)",
+                        fontSize = 12.sp,
+                        color = Color.Gray
+                    )
+                }
             }
         },
         confirmButton = {
-            Button(
-                onClick = { onConfirmSelectFile(selectedRegion) },
-                colors = ButtonDefaults.buttonColors(containerColor = ShopeeOrange)
-            ) {
-                Text("📁 Chọn File .TXT", fontWeight = FontWeight.Bold, color = Color.White)
+            if (activeTab == 0) {
+                Button(
+                    onClick = {
+                        onSyncGoogleSheet(
+                            GoogleSheetSyncConfig(
+                                sheetUrl = sheetUrl.trim(),
+                                defaultPassword = defaultPass.trim(),
+                                onlyExisting = onlyExisting
+                            ),
+                            selectedRegion
+                        )
+                    },
+                    enabled = !isSyncingSheet && sheetUrl.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = ShopeeOrange)
+                ) {
+                    if (isSyncingSheet) {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Đang nạp...", fontWeight = FontWeight.Bold, color = Color.White)
+                    } else {
+                        Text("Nạp User/Pass", fontWeight = FontWeight.Bold, color = Color.White)
+                    }
+                }
+            } else {
+                Button(
+                    onClick = { onConfirmSelectFile(selectedRegion) },
+                    colors = ButtonDefaults.buttonColors(containerColor = ShopeeOrange)
+                ) {
+                    Text("📁 Chọn File .TXT", fontWeight = FontWeight.Bold, color = Color.White)
+                }
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(onClick = onDismiss, enabled = !isSyncingSheet) {
                 Text("Hủy")
             }
         }

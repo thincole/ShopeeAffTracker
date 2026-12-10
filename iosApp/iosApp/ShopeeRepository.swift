@@ -38,6 +38,130 @@ final class ShopeeRepository: @unchecked Sendable {
         await storage.deleteAccount(accountId: accountId)
     }
 
+    func syncCredentialsFromGoogleSheet(
+        sheetUrl: String,
+        passwordOverride: String = "",
+        onlyExisting: Bool = true,
+        targetRegionForNew: ShopeeRegion = .ph
+    ) async -> GoogleSheetSyncResult {
+        let parsed = await apiService.fetchGoogleSheetCredentials(
+            rawSheetUrl: sheetUrl,
+            passwordOverride: passwordOverride
+        )
+        guard parsed.success else {
+            return GoogleSheetSyncResult(
+                success: false,
+                matchedCount: 0,
+                insertedCount: 0,
+                skippedCount: 0,
+                detectedPassword: "",
+                message: parsed.errorMessage
+            )
+        }
+
+        func stripRegionPrefix(_ raw: String) -> String {
+            let up = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            let prefixes = ["PH_", "MY_", "ID_", "VN_", "PH", "MY", "ID", "VN"]
+            for prefix in prefixes {
+                if up.hasPrefix(prefix) && up.count > prefix.count {
+                    let rest = String(up.dropFirst(prefix.count))
+                        .trimmingCharacters(in: CharacterSet(charactersIn: "_- "))
+                    if rest.count >= 2 { return rest }
+                }
+            }
+            return up
+        }
+
+        var byExactCode: [String: SheetCredentialRow] = [:]
+        var bySuffix: [String: SheetCredentialRow] = [:]
+        var byUsername: [ShopeeRegion: [String: String]] = [:]
+
+        for row in parsed.rows {
+            let normCode = row.code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            if !normCode.isEmpty {
+                if byExactCode[normCode] == nil { byExactCode[normCode] = row }
+                let suffix = stripRegionPrefix(normCode)
+                if suffix.count >= 2 && bySuffix[suffix] == nil {
+                    bySuffix[suffix] = row
+                }
+            }
+            for (reg, user) in row.usersByRegion {
+                var regMap = byUsername[reg] ?? [:]
+                regMap[user.lowercased()] = user
+                byUsername[reg] = regMap
+            }
+        }
+
+        let existingAccounts = await storage.getAllAccounts()
+        var updates: [(accountId: Int64, username: String, password: String)] = []
+        var matchedKeysForNew: Set<String> = []
+        var skipped = 0
+
+        for acc in existingAccounts {
+            let normName = acc.name.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            let suffix = stripRegionPrefix(normName)
+
+            let matchedUser = byExactCode[normName]?.usersByRegion[acc.region]
+                ?? bySuffix[suffix]?.usersByRegion[acc.region]
+                ?? byUsername[acc.region]?[acc.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()]
+
+            if let user = matchedUser, !user.isEmpty {
+                updates.append((accountId: acc.id, username: user, password: parsed.defaultPassword))
+                if acc.region == targetRegionForNew {
+                    matchedKeysForNew.insert(normName)
+                    matchedKeysForNew.insert(suffix)
+                    matchedKeysForNew.insert(user.lowercased())
+                }
+            } else {
+                skipped += 1
+            }
+        }
+
+        let updatedCount = await storage.updateAccountCredentialsBatch(updates)
+
+        var insertedCount = 0
+        if !onlyExisting {
+            var toInsert: [ShopeeAccount] = []
+            for row in parsed.rows {
+                guard let user = row.usersByRegion[targetRegionForNew] else { continue }
+                let trimmedCode = row.code.trimmingCharacters(in: .whitespacesAndNewlines)
+                let code = trimmedCode.isEmpty ? user : trimmedCode
+                let normCode = code.uppercased()
+                let suffix = stripRegionPrefix(normCode)
+                if matchedKeysForNew.contains(normCode)
+                    || matchedKeysForNew.contains(suffix)
+                    || matchedKeysForNew.contains(user.lowercased()) {
+                    continue
+                }
+                toInsert.append(
+                    ShopeeAccount(
+                        name: code,
+                        cookieOrToken: "",
+                        region: targetRegionForNew,
+                        loginUsername: user,
+                        loginPassword: parsed.defaultPassword
+                    )
+                )
+            }
+            if !toInsert.isEmpty {
+                insertedCount = await storage.insertAccountsBatch(toInsert)
+            }
+        }
+
+        var parts = ["Đã nạp User/Pass cho \(updatedCount) TK (pass: \(parsed.defaultPassword))"]
+        if insertedCount > 0 { parts.append("Thêm mới \(insertedCount) TK") }
+        if skipped > 0 && onlyExisting { parts.append("Không khớp \(skipped) TK") }
+
+        return GoogleSheetSyncResult(
+            success: true,
+            matchedCount: updatedCount,
+            insertedCount: insertedCount,
+            skippedCount: skipped,
+            detectedPassword: parsed.defaultPassword,
+            message: parts.joined(separator: " • ")
+        )
+    }
+
     func saveDailyReport(accountId: Int64, reportDate: String, commission: Int64, clicks: Int, orders: Int) async {
         await storage.saveDailyReport(
             accountId: accountId,

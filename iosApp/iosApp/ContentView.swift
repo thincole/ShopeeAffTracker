@@ -140,6 +140,9 @@ struct ContentView: View {
             case .importTxt:
                 ImportTxtSheet(
                     initialRegion: viewModel.selectedMarketFilter,
+                    initialSheetConfig: viewModel.googleSheetConfig,
+                    isSyncingSheet: viewModel.isSyncingSheet,
+                    sheetSyncStatus: viewModel.sheetSyncStatus,
                     onDismiss: { activeSheet = nil },
                     onConfirmSelectFile: { region in
                         pendingAfterSheetDismiss = {
@@ -147,6 +150,16 @@ struct ContentView: View {
                             viewModel.isShowingFileImporter = true
                         }
                         activeSheet = nil
+                    },
+                    onSyncGoogleSheet: { cfg, region in
+                        viewModel.syncCredentialsFromGoogleSheet(
+                            config: cfg,
+                            targetRegionForNew: region
+                        ) { ok, _ in
+                            if ok {
+                                activeSheet = nil
+                            }
+                        }
                     }
                 )
 
@@ -237,7 +250,7 @@ struct ContentView: View {
     // MARK: - Sections
 
     private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.8"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.9"
     }
 
     private var headerSection: some View {
@@ -423,12 +436,17 @@ struct ContentView: View {
                 .cornerRadius(14)
             }
 
-            Button(action: { activeSheet = .importTxt }) {
+            Button(action: {
+                viewModel.sheetSyncStatus = ""
+                activeSheet = .importTxt
+            }) {
                 HStack(spacing: 4) {
                     Image(systemName: "square.and.arrow.down")
                         .font(.system(size: 13, weight: .bold))
-                    Text("Nhập TXT")
-                        .font(.system(size: 13, weight: .bold))
+                    Text("Nhập/Sheet")
+                        .font(.system(size: 12, weight: .bold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                 }
                 .foregroundColor(AppTheme.shopeeOrange)
                 .frame(maxWidth: .infinity)

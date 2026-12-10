@@ -127,6 +127,29 @@ actor LocalStorage {
         }
     }
 
+    /// Batch-update ONLY loginUsername & loginPassword by account ID.
+    /// Never alters existing cookies, region, videoCount, or daily reports.
+    func updateAccountCredentialsBatch(_ updates: [(accountId: Int64, username: String, password: String)]) -> Int {
+        guard !updates.isEmpty else { return 0 }
+        var indexById: [Int64: Int] = [:]
+        indexById.reserveCapacity(store.accounts.count)
+        for (idx, acc) in store.accounts.enumerated() {
+            indexById[acc.id] = idx
+        }
+        var updated = 0
+        for item in updates {
+            if let idx = indexById[item.accountId] {
+                store.accounts[idx].loginUsername = item.username
+                store.accounts[idx].loginPassword = item.password
+                updated += 1
+            }
+        }
+        if updated > 0 {
+            persist()
+        }
+        return updated
+    }
+
     func updateAccountVideoCount(accountId: Int64, videoCount: Int) {
         if let index = store.accounts.firstIndex(where: { $0.id == accountId }) {
             if store.accounts[index].videoCount != videoCount {

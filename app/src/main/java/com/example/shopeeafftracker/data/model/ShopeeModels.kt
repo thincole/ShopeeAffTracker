@@ -53,6 +53,26 @@ data class SilentRefreshResult(
     val message: String = ""
 )
 
+data class GoogleSheetSyncConfig(
+    val sheetUrl: String = DEFAULT_GOOGLE_SHEET_URL,
+    val defaultPassword: String = "",
+    val onlyExisting: Boolean = true
+) {
+    companion object {
+        const val DEFAULT_GOOGLE_SHEET_URL =
+            "https://docs.google.com/spreadsheets/d/1Pmw5BR0kKu0SQdhp7AOCt9dD8j6BgMUyzK-JFki4848/edit?gid=664034367#gid=664034367"
+    }
+}
+
+data class GoogleSheetSyncResult(
+    val success: Boolean,
+    val matchedCount: Int = 0,
+    val insertedCount: Int = 0,
+    val skippedCount: Int = 0,
+    val detectedPassword: String = "",
+    val message: String = ""
+)
+
 enum class AuthType {
     COOKIE, OPEN_API, MANUAL
 }

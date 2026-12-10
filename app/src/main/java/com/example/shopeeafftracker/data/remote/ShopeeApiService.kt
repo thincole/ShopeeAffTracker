@@ -136,6 +136,14 @@ class ShopeeApiService {
         .readTimeout(6, TimeUnit.SECONDS)
         .build()
 
+    // Dedicated client for Google Sheet CSV export (must follow 307 redirect to googleusercontent.com)
+    private val sheetClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+
     // Circuit-breaker: if PhoneSign fails, pause hitting it for 45s so bulk sync never stalls
     private val phoneSignPauseUntilMs = AtomicLong(0L)
     private val closedMonthVideoCache = ConcurrentHashMap<String, Int>()
@@ -892,6 +900,194 @@ class ShopeeApiService {
                 errorMessage = e.localizedMessage ?: "Lỗi"
             )
         }
+    }
+
+    // --- Google Sheet CSV Credential Fetch & Parser ---
+
+    data class SheetCredentialRow(
+        val code: String,
+        val usersByRegion: Map<ShopeeRegion, String>
+    )
+
+    data class SheetCredentialParseResult(
+        val success: Boolean,
+        val rows: List<SheetCredentialRow> = emptyList(),
+        val defaultPassword: String = "Khoa01@c",
+        val errorMessage: String = ""
+    )
+
+    suspend fun fetchGoogleSheetCredentials(
+        rawSheetUrl: String,
+        passwordOverride: String = ""
+    ): SheetCredentialParseResult = withContext(Dispatchers.IO) {
+        val csvUrl = buildGoogleSheetCsvUrl(rawSheetUrl)
+            ?: return@withContext SheetCredentialParseResult(
+                success = false,
+                errorMessage = "Link Google Sheet không hợp lệ"
+            )
+        try {
+            val req = Request.Builder()
+                .url(csvUrl)
+                .addHeader("User-Agent", DESKTOP_UA)
+                .addHeader("Accept", "text/csv,text/plain,*/*")
+                .get()
+                .build()
+
+            sheetClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return@withContext SheetCredentialParseResult(
+                        success = false,
+                        errorMessage = "Không tải được Sheet (HTTP ${resp.code})"
+                    )
+                }
+                val body = resp.body?.string().orEmpty()
+                val trimmedHead = body.trimStart().take(64).lowercase(Locale.US)
+                if (body.isBlank() || trimmedHead.startsWith("<!doctype") || trimmedHead.startsWith("<html")) {
+                    return@withContext SheetCredentialParseResult(
+                        success = false,
+                        errorMessage = "Sheet chưa mở quyền xem công khai (Anyone with the link)"
+                    )
+                }
+
+                val rows = parseCsvRows(body)
+                if (rows.size < 3) {
+                    return@withContext SheetCredentialParseResult(
+                        success = false,
+                        errorMessage = "Sheet không có đủ dòng dữ liệu"
+                    )
+                }
+
+                val header = rows[0].map { it.trim().uppercase(Locale.US) }
+                val phCol = header.indexOfFirst { it == "PH" }.takeIf { it >= 0 } ?: 5
+                val myCol = header.indexOfFirst { it == "MY" }.takeIf { it >= 0 } ?: 8
+                val idCol = header.indexOfFirst { it == "ID" }.takeIf { it >= 0 } ?: 11
+                val vnCol = header.indexOfFirst { it == "VN" }.takeIf { it >= 0 } ?: 15
+                val passCol = header.indexOfFirst {
+                    it.contains("TK SHOPEE") || it == "PASS" || it == "PASSWORD" || it == "MẬT KHẨU"
+                }.takeIf { it >= 0 } ?: 3
+                val codeCol = header.indexOfFirst {
+                    it == "CODE" || it == "ACCOUNT" || it == "NAME" || it == "TÊN TK" || it == "MÃ TK"
+                }.takeIf { it >= 0 } ?: if (phCol > 0) phCol - 1 else 4
+
+                val sheetPass = rows.getOrNull(1)?.getOrNull(passCol)?.trim().orEmpty()
+                val resolvedPassword = passwordOverride.trim()
+                    .ifEmpty { sheetPass }
+                    .ifEmpty { "Khoa01@c" }
+
+                val parsedRows = ArrayList<SheetCredentialRow>()
+                for (rIdx in 2 until rows.size) {
+                    val row = rows[rIdx]
+                    val code = row.getOrNull(codeCol)?.trim().orEmpty()
+                    val regionMap = LinkedHashMap<ShopeeRegion, String>()
+
+                    fun putIfValid(region: ShopeeRegion, colIdx: Int) {
+                        val v = row.getOrNull(colIdx)?.trim().orEmpty()
+                        if (isValidShopeeUsername(v)) {
+                            regionMap[region] = v
+                        }
+                    }
+
+                    putIfValid(ShopeeRegion.PH, phCol)
+                    putIfValid(ShopeeRegion.MY, myCol)
+                    putIfValid(ShopeeRegion.ID, idCol)
+                    putIfValid(ShopeeRegion.VN, vnCol)
+
+                    if (code.isNotEmpty() || regionMap.isNotEmpty()) {
+                        parsedRows.add(SheetCredentialRow(code = code, usersByRegion = regionMap))
+                    }
+                }
+
+                SheetCredentialParseResult(
+                    success = true,
+                    rows = parsedRows,
+                    defaultPassword = resolvedPassword
+                )
+            }
+        } catch (e: Exception) {
+            SheetCredentialParseResult(
+                success = false,
+                errorMessage = "Lỗi tải Sheet: ${e.localizedMessage ?: e.javaClass.simpleName}"
+            )
+        }
+    }
+
+    private fun buildGoogleSheetCsvUrl(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        if (trimmed.contains("export?format=csv", ignoreCase = true) ||
+            trimmed.contains("output=csv", ignoreCase = true)
+        ) {
+            return trimmed
+        }
+        val idMatch = Regex("/d/([a-zA-Z0-9_-]+)").find(trimmed) ?: return null
+        val sheetId = idMatch.groupValues[1]
+        val gidMatch = Regex("[?#&]gid=(\\d+)").find(trimmed)
+        val gid = gidMatch?.groupValues?.getOrNull(1) ?: "0"
+        return "https://docs.google.com/spreadsheets/d/$sheetId/export?format=csv&gid=$gid"
+    }
+
+    private fun isValidShopeeUsername(raw: String): Boolean {
+        if (raw.length !in 2..64) return false
+        if (raw.startsWith("http", ignoreCase = true)) return false
+        for (ch in raw) {
+            val ok = (ch in 'a'..'z') || (ch in 'A'..'Z') || (ch in '0'..'9') ||
+                ch == '.' || ch == '_' || ch == '-' || ch == '@' || ch == '+'
+            if (!ok) return false
+        }
+        return true
+    }
+
+    private fun parseCsvRows(content: String): List<List<String>> {
+        val clean = if (content.startsWith("\uFEFF")) content.substring(1) else content
+        val rows = ArrayList<List<String>>()
+        var currentRow = ArrayList<String>()
+        val field = StringBuilder()
+        var inQuotes = false
+        var i = 0
+        val len = clean.length
+        while (i < len) {
+            val c = clean[i]
+            if (inQuotes) {
+                if (c == '"') {
+                    if (i + 1 < len && clean[i + 1] == '"') {
+                        field.append('"')
+                        i++
+                    } else {
+                        inQuotes = false
+                    }
+                } else {
+                    field.append(c)
+                }
+            } else {
+                when (c) {
+                    '"' -> inQuotes = true
+                    ',' -> {
+                        currentRow.add(field.toString())
+                        field.setLength(0)
+                    }
+                    '\r' -> {
+                        if (i + 1 < len && clean[i + 1] == '\n') i++
+                        currentRow.add(field.toString())
+                        field.setLength(0)
+                        rows.add(currentRow)
+                        currentRow = ArrayList()
+                    }
+                    '\n' -> {
+                        currentRow.add(field.toString())
+                        field.setLength(0)
+                        rows.add(currentRow)
+                        currentRow = ArrayList()
+                    }
+                    else -> field.append(c)
+                }
+            }
+            i++
+        }
+        if (field.isNotEmpty() || currentRow.isNotEmpty()) {
+            currentRow.add(field.toString())
+            rows.add(currentRow)
+        }
+        return rows
     }
 
     private fun convertToUnixTimestamps(dateRangeStr: String, region: ShopeeRegion): Pair<Long, Long> {

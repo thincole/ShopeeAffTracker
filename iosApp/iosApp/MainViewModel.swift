@@ -19,6 +19,9 @@ final class MainViewModel: ObservableObject {
 
     @Published var phoneSignConfig: PhoneSignConfig = PhoneSignPrefs.load()
     @Published var phoneSignTestStatus: String = ""
+    @Published var googleSheetConfig: GoogleSheetSyncConfig = GoogleSheetPrefs.load()
+    @Published var isSyncingSheet: Bool = false
+    @Published var sheetSyncStatus: String = ""
 
     @Published var showAddAccountSheet: Bool = false
     @Published var showImportTxtSheet: Bool = false
@@ -141,6 +144,37 @@ final class MainViewModel: ObservableObject {
             phoneSignTestStatus = "Đang kiểm tra kết nối..."
             let (_, msg) = await apiService.testPhoneSign(config: config)
             phoneSignTestStatus = msg
+        }
+    }
+
+    // MARK: - Google Sheet User/Pass Sync
+
+    func syncCredentialsFromGoogleSheet(
+        config: GoogleSheetSyncConfig,
+        targetRegionForNew: ShopeeRegion,
+        onComplete: @escaping (Bool, String) -> Void
+    ) {
+        guard !isSyncingSheet else { return }
+        GoogleSheetPrefs.save(config)
+        googleSheetConfig = config
+        isSyncingSheet = true
+        sheetSyncStatus = "Đang tải Google Sheet..."
+
+        Task {
+            let result = await repository.syncCredentialsFromGoogleSheet(
+                sheetUrl: config.sheetUrl,
+                passwordOverride: config.defaultPassword,
+                onlyExisting: config.onlyExisting,
+                targetRegionForNew: targetRegionForNew
+            )
+            await loadAccounts()
+            isSyncingSheet = false
+            sheetSyncStatus = result.message
+            if result.success {
+                statusBanner = result.message
+                showToast(result.message)
+            }
+            onComplete(result.success, result.message)
         }
     }
 

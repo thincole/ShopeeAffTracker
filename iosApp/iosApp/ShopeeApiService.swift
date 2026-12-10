@@ -23,6 +23,7 @@ final class ShopeeApiService: @unchecked Sendable {
     private let session: URLSession
     private let fastRefreshSession: URLSession
     private let signSession: URLSession
+    private let sheetSession: URLSession
     private let noRedirectDelegate = NoRedirectDelegate()
     private let cacheLock = NSLock()
     private var closedMonthVideoCache: [String: Int] = [:]
@@ -56,6 +57,15 @@ final class ShopeeApiService: @unchecked Sendable {
         signCfg.httpShouldSetCookies = false
         signCfg.httpCookieAcceptPolicy = .never
         self.signSession = URLSession(configuration: signCfg)
+
+        // Google Sheet CSV export needs default redirect following (307 -> googleusercontent.com)
+        let sheetCfg = URLSessionConfiguration.ephemeral
+        sheetCfg.timeoutIntervalForRequest = 15
+        sheetCfg.timeoutIntervalForResource = 30
+        sheetCfg.httpShouldSetCookies = false
+        sheetCfg.httpCookieAcceptPolicy = .never
+        sheetCfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        self.sheetSession = URLSession(configuration: sheetCfg)
     }
 
     // MARK: - Cookie Utilities
@@ -947,6 +957,223 @@ final class ShopeeApiService: @unchecked Sendable {
                 errorMessage: error.localizedDescription
             )
         }
+    }
+
+    // MARK: - Google Sheet CSV Credential Fetch & Parser
+
+    func fetchGoogleSheetCredentials(
+        rawSheetUrl: String,
+        passwordOverride: String = ""
+    ) async -> SheetCredentialParseResult {
+        guard let csvUrlStr = buildGoogleSheetCsvUrl(rawSheetUrl),
+              let url = URL(string: csvUrlStr) else {
+            return SheetCredentialParseResult(
+                success: false,
+                rows: [],
+                defaultPassword: "Khoa01@c",
+                errorMessage: "Link Google Sheet không hợp lệ"
+            )
+        }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue("text/csv,text/plain,*/*", forHTTPHeaderField: "Accept")
+
+        do {
+            let (data, resp) = try await sheetSession.data(for: req)
+            guard let http = resp as? HTTPURLResponse else {
+                return SheetCredentialParseResult(
+                    success: false,
+                    rows: [],
+                    defaultPassword: "Khoa01@c",
+                    errorMessage: "Không nhận được phản hồi từ Google Sheet"
+                )
+            }
+            guard (200...299).contains(http.statusCode) else {
+                return SheetCredentialParseResult(
+                    success: false,
+                    rows: [],
+                    defaultPassword: "Khoa01@c",
+                    errorMessage: "Không tải được Sheet (HTTP \(http.statusCode))"
+                )
+            }
+            let body = String(data: data, encoding: .utf8) ?? ""
+            let head = body.trimmingCharacters(in: .whitespacesAndNewlines).prefix(64).lowercased()
+            if body.isEmpty || head.hasPrefix("<!doctype") || head.hasPrefix("<html") {
+                return SheetCredentialParseResult(
+                    success: false,
+                    rows: [],
+                    defaultPassword: "Khoa01@c",
+                    errorMessage: "Sheet chưa mở quyền xem công khai (Anyone with the link)"
+                )
+            }
+
+            let rows = parseCsvRows(body)
+            guard rows.count >= 3 else {
+                return SheetCredentialParseResult(
+                    success: false,
+                    rows: [],
+                    defaultPassword: "Khoa01@c",
+                    errorMessage: "Sheet không có đủ dòng dữ liệu"
+                )
+            }
+
+            let header = rows[0].map { $0.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() }
+            let phCol = header.firstIndex(of: "PH") ?? 5
+            let myCol = header.firstIndex(of: "MY") ?? 8
+            let idCol = header.firstIndex(of: "ID") ?? 11
+            let vnCol = header.firstIndex(of: "VN") ?? 15
+            let passCol = header.firstIndex(where: {
+                $0.contains("TK SHOPEE") || $0 == "PASS" || $0 == "PASSWORD" || $0 == "MẬT KHẨU"
+            }) ?? 3
+            let codeCol = header.firstIndex(where: {
+                $0 == "CODE" || $0 == "ACCOUNT" || $0 == "NAME" || $0 == "TÊN TK" || $0 == "MÃ TK"
+            }) ?? (phCol > 0 ? phCol - 1 : 4)
+
+            let sheetPass = (rows[1].count > passCol)
+                ? rows[1][passCol].trimmingCharacters(in: .whitespacesAndNewlines)
+                : ""
+            let trimmedOverride = passwordOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedPass = !trimmedOverride.isEmpty
+                ? trimmedOverride
+                : (!sheetPass.isEmpty ? sheetPass : "Khoa01@c")
+
+            var parsedRows: [SheetCredentialRow] = []
+            parsedRows.reserveCapacity(rows.count)
+
+            for rIdx in 2..<rows.count {
+                let row = rows[rIdx]
+                let code = (row.count > codeCol) ? row[codeCol].trimmingCharacters(in: .whitespacesAndNewlines) : ""
+                var regionMap: [ShopeeRegion: String] = [:]
+
+                func putIfValid(_ region: ShopeeRegion, _ colIdx: Int) {
+                    guard row.count > colIdx else { return }
+                    let v = row[colIdx].trimmingCharacters(in: .whitespacesAndNewlines)
+                    if isValidShopeeUsername(v) {
+                        regionMap[region] = v
+                    }
+                }
+
+                putIfValid(.ph, phCol)
+                putIfValid(.my, myCol)
+                putIfValid(.indonesia, idCol)
+                putIfValid(.vn, vnCol)
+
+                if !code.isEmpty || !regionMap.isEmpty {
+                    parsedRows.append(SheetCredentialRow(code: code, usersByRegion: regionMap))
+                }
+            }
+
+            return SheetCredentialParseResult(
+                success: true,
+                rows: parsedRows,
+                defaultPassword: resolvedPass,
+                errorMessage: ""
+            )
+        } catch {
+            return SheetCredentialParseResult(
+                success: false,
+                rows: [],
+                defaultPassword: "Khoa01@c",
+                errorMessage: "Lỗi tải Sheet: \(error.localizedDescription)"
+            )
+        }
+    }
+
+    private func buildGoogleSheetCsvUrl(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let lower = trimmed.lowercased()
+        if lower.contains("export?format=csv") || lower.contains("output=csv") {
+            return trimmed
+        }
+
+        let ns = trimmed as NSString
+        guard let idRegex = try? NSRegularExpression(pattern: "/d/([a-zA-Z0-9_-]+)"),
+              let idMatch = idRegex.firstMatch(in: trimmed, range: NSRange(location: 0, length: ns.length)),
+              idMatch.numberOfRanges >= 2 else {
+            return nil
+        }
+        let sheetId = ns.substring(with: idMatch.range(at: 1))
+
+        var gid = "0"
+        if let gidRegex = try? NSRegularExpression(pattern: "[?#&]gid=(\\d+)"),
+           let gidMatch = gidRegex.firstMatch(in: trimmed, range: NSRange(location: 0, length: ns.length)),
+           gidMatch.numberOfRanges >= 2 {
+            gid = ns.substring(with: gidMatch.range(at: 1))
+        }
+        return "https://docs.google.com/spreadsheets/d/\(sheetId)/export?format=csv&gid=\(gid)"
+    }
+
+    private func isValidShopeeUsername(_ raw: String) -> Bool {
+        let count = raw.count
+        guard count >= 2 && count <= 64 else { return false }
+        if raw.lowercased().hasPrefix("http") { return false }
+        for scalar in raw.unicodeScalars {
+            let v = scalar.value
+            let isLower = (v >= 97 && v <= 122)
+            let isUpper = (v >= 65 && v <= 90)
+            let isDigit = (v >= 48 && v <= 57)
+            let isAllowedPunct = (v == 46 || v == 95 || v == 45 || v == 64 || v == 43) // . _ - @ +
+            if !(isLower || isUpper || isDigit || isAllowedPunct) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private func parseCsvRows(_ content: String) -> [[String]] {
+        let cleaned = content.hasPrefix("\u{FEFF}") ? String(content.dropFirst()) : content
+        let chars = Array(cleaned)
+        let len = chars.count
+        var rows: [[String]] = []
+        var currentRow: [String] = []
+        var field = ""
+        var inQuotes = false
+        var i = 0
+
+        while i < len {
+            let c = chars[i]
+            if inQuotes {
+                if c == "\"" {
+                    if i + 1 < len && chars[i + 1] == "\"" {
+                        field.append("\"")
+                        i += 1
+                    } else {
+                        inQuotes = false
+                    }
+                } else {
+                    field.append(c)
+                }
+            } else {
+                if c == "\"" {
+                    inQuotes = true
+                } else if c == "," {
+                    currentRow.append(field)
+                    field = ""
+                } else if c == "\r" {
+                    if i + 1 < len && chars[i + 1] == "\n" { i += 1 }
+                    currentRow.append(field)
+                    field = ""
+                    rows.append(currentRow)
+                    currentRow = []
+                } else if c == "\n" {
+                    currentRow.append(field)
+                    field = ""
+                    rows.append(currentRow)
+                    currentRow = []
+                } else {
+                    field.append(c)
+                }
+            }
+            i += 1
+        }
+        if !field.isEmpty || !currentRow.isEmpty {
+            currentRow.append(field)
+            rows.append(currentRow)
+        }
+        return rows
     }
 
     private func convertToUnixTimestamps(dateRangeStr: String, region: ShopeeRegion) -> (Int64, Int64) {

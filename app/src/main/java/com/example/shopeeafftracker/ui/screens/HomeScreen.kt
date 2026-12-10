@@ -170,11 +170,21 @@ fun HomeScreen(viewModel: MainViewModel) {
     if (uiState.showImportTxtDialog) {
         ImportTxtDialog(
             initialRegion = uiState.selectedMarketFilter,
+            initialSheetConfig = uiState.googleSheetConfig,
+            isSyncingSheet = uiState.isSyncingSheet,
+            sheetSyncStatus = uiState.sheetSyncStatus,
             onDismiss = { viewModel.showImportTxtDialog(false) },
             onConfirmSelectFile = { region ->
                 pendingImportRegion = region
                 viewModel.showImportTxtDialog(false)
                 txtFilePickerLauncher.launch("text/*")
+            },
+            onSyncGoogleSheet = { cfg, region ->
+                viewModel.syncCredentialsFromGoogleSheet(cfg, region) { ok, msg ->
+                    if (ok) {
+                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                    }
+                }
             }
         )
     }
@@ -335,10 +345,11 @@ fun HomeScreen(viewModel: MainViewModel) {
                             )
                             Spacer(modifier = Modifier.width(3.dp))
                             Text(
-                                text = "Nhập TXT",
+                                text = "Nhập/Sheet",
                                 color = ShopeeOrange,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp
+                                fontSize = 12.sp,
+                                maxLines = 1
                             )
                         }
                     }

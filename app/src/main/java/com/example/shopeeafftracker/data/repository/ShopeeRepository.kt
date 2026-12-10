@@ -2,6 +2,7 @@ package com.example.shopeeafftracker.data.repository
 
 import com.example.shopeeafftracker.data.local.AccountDatabaseHelper
 import com.example.shopeeafftracker.data.model.AccountCommissionDetail
+import com.example.shopeeafftracker.data.model.GoogleSheetSyncResult
 import com.example.shopeeafftracker.data.model.PhoneSignConfig
 import com.example.shopeeafftracker.data.model.ReportMode
 import com.example.shopeeafftracker.data.model.ShopeeAccount
@@ -80,6 +81,123 @@ class ShopeeRepository(
     suspend fun deleteAccount(accountId: Long) = withContext(Dispatchers.IO) {
         dbHelper.deleteAccount(accountId)
         refreshAccountsList()
+    }
+
+    suspend fun syncCredentialsFromGoogleSheet(
+        sheetUrl: String,
+        passwordOverride: String = "",
+        onlyExisting: Boolean = true,
+        targetRegionForNew: ShopeeRegion = ShopeeRegion.PH
+    ): GoogleSheetSyncResult = withContext(Dispatchers.IO) {
+        val parsed = apiService.fetchGoogleSheetCredentials(sheetUrl, passwordOverride)
+        if (!parsed.success) {
+            return@withContext GoogleSheetSyncResult(
+                success = false,
+                message = parsed.errorMessage
+            )
+        }
+
+        fun stripRegionPrefix(raw: String): String {
+            val up = raw.trim().uppercase(Locale.US)
+            for (prefix in listOf("PH_", "MY_", "ID_", "VN_", "PH", "MY", "ID", "VN")) {
+                if (up.startsWith(prefix) && up.length > prefix.length) {
+                    val rest = up.substring(prefix.length).trimStart('_', '-', ' ')
+                    if (rest.length >= 2) return rest
+                }
+            }
+            return up
+        }
+
+        val byExactCode = HashMap<String, ShopeeApiService.SheetCredentialRow>()
+        val bySuffix = HashMap<String, ShopeeApiService.SheetCredentialRow>()
+        val byUsername = HashMap<ShopeeRegion, HashMap<String, String>>()
+
+        for (row in parsed.rows) {
+            val normCode = row.code.trim().uppercase(Locale.US)
+            if (normCode.isNotEmpty()) {
+                byExactCode.putIfAbsent(normCode, row)
+                val suffix = stripRegionPrefix(normCode)
+                if (suffix.length >= 2) {
+                    bySuffix.putIfAbsent(suffix, row)
+                }
+            }
+            for ((reg, user) in row.usersByRegion) {
+                byUsername.getOrPut(reg) { HashMap() }[user.lowercase(Locale.US)] = user
+            }
+        }
+
+        val existingAccounts = dbHelper.getAllAccounts()
+        val updates = ArrayList<Triple<Long, String, String>>()
+        val matchedKeysForNew = HashSet<String>()
+        var skipped = 0
+
+        for (acc in existingAccounts) {
+            val normName = acc.name.trim().uppercase(Locale.US)
+            val suffix = stripRegionPrefix(normName)
+
+            val matchedUser = byExactCode[normName]?.usersByRegion?.get(acc.region)
+                ?: bySuffix[suffix]?.usersByRegion?.get(acc.region)
+                ?: byUsername[acc.region]?.get(acc.name.trim().lowercase(Locale.US))
+
+            if (!matchedUser.isNullOrBlank()) {
+                updates.add(Triple(acc.id, matchedUser, parsed.defaultPassword))
+                if (acc.region == targetRegionForNew) {
+                    matchedKeysForNew.add(normName)
+                    matchedKeysForNew.add(suffix)
+                    matchedKeysForNew.add(matchedUser.lowercase(Locale.US))
+                }
+            } else {
+                skipped++
+            }
+        }
+
+        val updatedCount = dbHelper.updateAccountCredentialsBatch(updates)
+
+        var insertedCount = 0
+        if (!onlyExisting) {
+            val toInsert = ArrayList<ShopeeAccount>()
+            for (row in parsed.rows) {
+                val user = row.usersByRegion[targetRegionForNew] ?: continue
+                val code = row.code.trim().ifEmpty { user }
+                val normCode = code.uppercase(Locale.US)
+                val suffix = stripRegionPrefix(normCode)
+                if (matchedKeysForNew.contains(normCode) ||
+                    matchedKeysForNew.contains(suffix) ||
+                    matchedKeysForNew.contains(user.lowercase(Locale.US))
+                ) {
+                    continue
+                }
+                toInsert.add(
+                    ShopeeAccount(
+                        name = code,
+                        cookieOrToken = "",
+                        region = targetRegionForNew,
+                        loginUsername = user,
+                        loginPassword = parsed.defaultPassword
+                    )
+                )
+            }
+            if (toInsert.isNotEmpty()) {
+                insertedCount = dbHelper.insertAccountsBatch(toInsert)
+            }
+        }
+
+        refreshAccountsList()
+
+        val msg = buildString {
+            append("Đã nạp User/Pass cho $updatedCount TK (pass: ${parsed.defaultPassword})")
+            if (insertedCount > 0) append(" • Thêm mới $insertedCount TK")
+            if (skipped > 0 && onlyExisting) append(" • Không khớp $skipped TK")
+        }
+
+        GoogleSheetSyncResult(
+            success = true,
+            matchedCount = updatedCount,
+            insertedCount = insertedCount,
+            skippedCount = skipped,
+            detectedPassword = parsed.defaultPassword,
+            message = msg
+        )
     }
 
     suspend fun silentRefreshAccountCookie(

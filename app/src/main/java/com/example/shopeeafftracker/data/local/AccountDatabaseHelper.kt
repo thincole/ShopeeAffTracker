@@ -288,6 +288,32 @@ class AccountDatabaseHelper(context: Context) :
         db.update(TABLE_ACCOUNTS, values, "$COLUMN_ID = ?", arrayOf(accountId.toString()))
     }
 
+    /**
+     * Batch-update ONLY loginUsername & loginPassword by account ID.
+     * Never alters existing cookies, region, videoCount, or daily reports.
+     */
+    fun updateAccountCredentialsBatch(updates: List<Triple<Long, String, String>>): Int {
+        if (updates.isEmpty()) return 0
+        val db = writableDatabase
+        var updated = 0
+        db.beginTransaction()
+        try {
+            for ((accountId, username, password) in updates) {
+                val values = ContentValues().apply {
+                    put(COLUMN_LOGIN_USERNAME, username)
+                    put(COLUMN_LOGIN_PASSWORD, password)
+                }
+                updated += db.update(TABLE_ACCOUNTS, values, "$COLUMN_ID = ?", arrayOf(accountId.toString()))
+            }
+            db.setTransactionSuccessful()
+        } catch (e: Exception) {
+            e.printStackTrace()
+        } finally {
+            db.endTransaction()
+        }
+        return updated
+    }
+
     fun updateAccountVideoCount(accountId: Long, videoCount: Int) {
         val db = writableDatabase
         val values = ContentValues().apply {

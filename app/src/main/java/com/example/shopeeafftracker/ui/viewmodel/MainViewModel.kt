@@ -9,6 +9,7 @@ import com.example.shopeeafftracker.data.local.AppUpdateInfo
 import com.example.shopeeafftracker.data.local.PhoneSignPrefs
 import com.example.shopeeafftracker.data.local.UpdateManager
 import com.example.shopeeafftracker.data.model.AccountCommissionDetail
+import com.example.shopeeafftracker.data.model.GoogleSheetSyncConfig
 import com.example.shopeeafftracker.data.model.PhoneSignConfig
 import com.example.shopeeafftracker.data.model.ReportMode
 import com.example.shopeeafftracker.data.model.ShopeeAccount
@@ -65,6 +66,9 @@ data class MainUiState(
     val phoneSignConfig: PhoneSignConfig = PhoneSignConfig(),
     val showPhoneSignDialog: Boolean = false,
     val phoneSignTestStatus: String = "",
+    val googleSheetConfig: GoogleSheetSyncConfig = GoogleSheetSyncConfig(),
+    val isSyncingSheet: Boolean = false,
+    val sheetSyncStatus: String = "",
     val showAddAccountDialog: Boolean = false,
     val showImportTxtDialog: Boolean = false,
     val showShopeeLoginDialog: Boolean = false,
@@ -95,10 +99,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         val activated = ActivationManager.isAppActivated(application)
         val signConfig = PhoneSignPrefs.load(application)
+        val sheetConfig = PhoneSignPrefs.loadSheetConfig(application)
         _uiState.update {
             it.copy(
                 isAppActivated = activated,
-                phoneSignConfig = signConfig
+                phoneSignConfig = signConfig,
+                googleSheetConfig = sheetConfig
             )
         }
 
@@ -188,6 +194,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(phoneSignTestStatus = "Đang kiểm tra kết nối...") }
             val (_, msg) = apiService.testPhoneSign(config)
             _uiState.update { it.copy(phoneSignTestStatus = msg) }
+        }
+    }
+
+    // --- Google Sheet User/Pass Sync ---
+
+    fun syncCredentialsFromGoogleSheet(
+        config: GoogleSheetSyncConfig,
+        targetRegionForNew: ShopeeRegion,
+        onComplete: (Boolean, String) -> Unit
+    ) {
+        if (_uiState.value.isSyncingSheet) return
+        PhoneSignPrefs.saveSheetConfig(getApplication(), config)
+        _uiState.update {
+            it.copy(
+                googleSheetConfig = config,
+                isSyncingSheet = true,
+                sheetSyncStatus = "Đang tải Google Sheet..."
+            )
+        }
+        viewModelScope.launch {
+            val result = repository.syncCredentialsFromGoogleSheet(
+                sheetUrl = config.sheetUrl,
+                passwordOverride = config.defaultPassword,
+                onlyExisting = config.onlyExisting,
+                targetRegionForNew = targetRegionForNew
+            )
+            _uiState.update {
+                it.copy(
+                    isSyncingSheet = false,
+                    sheetSyncStatus = result.message,
+                    statusBanner = if (result.success) result.message else it.statusBanner,
+                    showImportTxtDialog = if (result.success) false else it.showImportTxtDialog
+                )
+            }
+            onComplete(result.success, result.message)
         }
     }
 
@@ -609,7 +650,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun showImportTxtDialog(show: Boolean) {
-        _uiState.update { it.copy(showImportTxtDialog = show) }
+        _uiState.update {
+            it.copy(
+                showImportTxtDialog = show,
+                sheetSyncStatus = if (show) "" else it.sheetSyncStatus
+            )
+        }
     }
 
     fun showShopeeLoginDialog(show: Boolean, region: ShopeeRegion = ShopeeRegion.VN, targetAccount: ShopeeAccount? = null) {

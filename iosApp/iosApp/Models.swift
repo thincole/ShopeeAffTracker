@@ -173,6 +173,61 @@ struct SilentRefreshResult {
     let message: String
 }
 
+struct GoogleSheetSyncConfig: Equatable {
+    static let defaultSheetUrl =
+        "https://docs.google.com/spreadsheets/d/1Pmw5BR0kKu0SQdhp7AOCt9dD8j6BgMUyzK-JFki4848/edit?gid=664034367#gid=664034367"
+
+    var sheetUrl: String = GoogleSheetSyncConfig.defaultSheetUrl
+    var defaultPassword: String = ""
+    var onlyExisting: Bool = true
+}
+
+enum GoogleSheetPrefs {
+    private static let keyUrl = "gsheet_url"
+    private static let keyPass = "gsheet_default_pass"
+    private static let keyOnlyExisting = "gsheet_only_existing"
+
+    static func load() -> GoogleSheetSyncConfig {
+        let ud = UserDefaults.standard
+        let savedUrl = (ud.string(forKey: keyUrl) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let savedPass = (ud.string(forKey: keyPass) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let onlyExisting = ud.object(forKey: keyOnlyExisting) == nil ? true : ud.bool(forKey: keyOnlyExisting)
+        return GoogleSheetSyncConfig(
+            sheetUrl: savedUrl.isEmpty ? GoogleSheetSyncConfig.defaultSheetUrl : savedUrl,
+            defaultPassword: savedPass,
+            onlyExisting: onlyExisting
+        )
+    }
+
+    static func save(_ config: GoogleSheetSyncConfig) {
+        let ud = UserDefaults.standard
+        ud.set(config.sheetUrl.trimmingCharacters(in: .whitespacesAndNewlines), forKey: keyUrl)
+        ud.set(config.defaultPassword.trimmingCharacters(in: .whitespacesAndNewlines), forKey: keyPass)
+        ud.set(config.onlyExisting, forKey: keyOnlyExisting)
+    }
+}
+
+struct GoogleSheetSyncResult {
+    let success: Bool
+    let matchedCount: Int
+    let insertedCount: Int
+    let skippedCount: Int
+    let detectedPassword: String
+    let message: String
+}
+
+struct SheetCredentialRow {
+    let code: String
+    let usersByRegion: [ShopeeRegion: String]
+}
+
+struct SheetCredentialParseResult {
+    let success: Bool
+    let rows: [SheetCredentialRow]
+    let defaultPassword: String
+    let errorMessage: String
+}
+
 struct ShopeeAccount: Identifiable, Codable, Equatable, Hashable {
     var id: Int64 = 0
     var name: String
