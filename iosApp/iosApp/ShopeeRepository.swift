@@ -197,12 +197,15 @@ final class ShopeeRepository: @unchecked Sendable {
             let lowerName = acc.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let digitsOnly = String(acc.name.filter { $0.isNumber })
 
-            let matchedUser = byExactCode[acc.region]?[normName]
-                ?? byCoreCode[acc.region]?[core]
-                ?? byNumKey[acc.region]?[numKey]
-                ?? byUsername[acc.region]?[lowerName]
-                ?? byCrossRowUser[acc.region]?[lowerName]
-                ?? (digitsOnly.count >= 6 ? byAffId[acc.region]?[digitsOnly] : nil)
+            let reg = acc.region
+            var matchedUser: String? = byExactCode[reg]?[normName]
+            if matchedUser == nil { matchedUser = byCoreCode[reg]?[core] }
+            if matchedUser == nil { matchedUser = byNumKey[reg]?[numKey] }
+            if matchedUser == nil { matchedUser = byUsername[reg]?[lowerName] }
+            if matchedUser == nil { matchedUser = byCrossRowUser[reg]?[lowerName] }
+            if matchedUser == nil && digitsOnly.count >= 6 {
+                matchedUser = byAffId[reg]?[digitsOnly]
+            }
 
             if let user = matchedUser, !user.isEmpty {
                 updates.append((accountId: acc.id, username: user, password: parsed.defaultPassword))
