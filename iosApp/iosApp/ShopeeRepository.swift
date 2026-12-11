@@ -42,8 +42,20 @@ final class ShopeeRepository: @unchecked Sendable {
         _ = await storage.renameGroup(oldName: oldName, newName: newName)
     }
 
-    func deleteGroupMoveToDefault(_ groupName: String) async {
-        _ = await storage.deleteGroupMoveToDefault(groupName)
+    func deleteGroupMoveToTarget(_ groupName: String, fallbackGroup: String) async {
+        _ = await storage.deleteGroupMoveToTarget(groupName, fallbackGroup: fallbackGroup)
+    }
+
+    func moveAccountsToGroup(_ accountIds: Set<Int64>, targetGroup: String) async -> Int {
+        return await storage.moveAccountsToGroup(accountIds, targetGroup: targetGroup)
+    }
+
+    func deleteAccountsBatch(_ accountIds: Set<Int64>) async -> Int {
+        return await storage.deleteAccountsBatch(accountIds)
+    }
+
+    func fetchLiveExchangeRates() async -> LiveExchangeRateResult {
+        return await apiService.fetchLiveExchangeRates()
     }
 
     func syncCredentialsFromGoogleSheet(
@@ -68,36 +80,98 @@ final class ShopeeRepository: @unchecked Sendable {
             )
         }
 
-        func stripRegionPrefix(_ raw: String) -> String {
-            let up = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-            let prefixes = ["PH_", "MY_", "ID_", "VN_", "PH", "MY", "ID", "VN"]
-            for prefix in prefixes {
-                if up.hasPrefix(prefix) && up.count > prefix.count {
-                    let rest = String(up.dropFirst(prefix.count))
-                        .trimmingCharacters(in: CharacterSet(charactersIn: "_- "))
-                    if rest.count >= 2 { return rest }
+        // Normalize account label by stripping region prefixes/suffixes (PH/MY/ID/VN/M/P) & separators
+        func extractCoreCode(_ raw: String) -> String {
+            let trimSet = CharacterSet(charactersIn: "_- .")
+            var s = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                .replacingOccurrences(of: "(", with: " ")
+                .replacingOccurrences(of: ")", with: " ")
+                .replacingOccurrences(of: "[", with: " ")
+                .replacingOccurrences(of: "]", with: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let tokens = ["SHOPEE", "PH_", "MY_", "ID_", "VN_", "PH-", "MY-", "ID-", "VN-", "P_", "M_", "P-", "M-", "PH", "MY", "ID", "VN"]
+            var changed = true
+            while changed {
+                changed = false
+                for tok in tokens {
+                    if s.hasPrefix(tok) && s.count > tok.count {
+                        s = String(s.dropFirst(tok.count)).trimmingCharacters(in: trimSet)
+                        changed = true
+                    }
+                    if s.hasSuffix(tok) && s.count > tok.count {
+                        s = String(s.dropLast(tok.count)).trimmingCharacters(in: trimSet)
+                        changed = true
+                    }
                 }
             }
-            return up
+            if s.count >= 3 {
+                let first = s[s.startIndex]
+                let second = s[s.index(after: s.startIndex)]
+                if (first == "M" || first == "P") && second.isNumber {
+                    s = String(s.dropFirst())
+                }
+            }
+            return s.trimmingCharacters(in: trimSet)
         }
 
-        var byExactCode: [String: SheetCredentialRow] = [:]
-        var bySuffix: [String: SheetCredentialRow] = [:]
+        func extractTrailingNumber(_ raw: String) -> String {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            let ns = trimmed as NSString
+            guard let regex = try? NSRegularExpression(pattern: "(\\d{2,})\\D*$"),
+                  let m = regex.firstMatch(in: trimmed, range: NSRange(location: 0, length: ns.length)),
+                  m.numberOfRanges >= 2 else {
+                return ""
+            }
+            let num = ns.substring(with: m.range(at: 1))
+            let stripped = String(num.drop(while: { $0 == "0" }))
+            return stripped.isEmpty ? "0" : stripped
+        }
+
+        // Index per region so an empty MY cell never shadows a filled MY cell
+        var byExactCode: [ShopeeRegion: [String: String]] = [:]
+        var byCoreCode: [ShopeeRegion: [String: String]] = [:]
+        var byNumKey: [ShopeeRegion: [String: String]] = [:]
         var byUsername: [ShopeeRegion: [String: String]] = [:]
+        var byCrossRowUser: [ShopeeRegion: [String: String]] = [:]
+        var byAffId: [ShopeeRegion: [String: String]] = [:]
 
         for row in parsed.rows {
             let normCode = row.code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-            if !normCode.isEmpty {
-                if byExactCode[normCode] == nil { byExactCode[normCode] = row }
-                let suffix = stripRegionPrefix(normCode)
-                if suffix.count >= 2 && bySuffix[suffix] == nil {
-                    bySuffix[suffix] = row
-                }
-            }
+            let core = extractCoreCode(normCode)
+            let numKey = extractTrailingNumber(normCode)
+
             for (reg, user) in row.usersByRegion {
-                var regMap = byUsername[reg] ?? [:]
-                regMap[user.lowercased()] = user
-                byUsername[reg] = regMap
+                if !normCode.isEmpty {
+                    var m = byExactCode[reg] ?? [:]
+                    if m[normCode] == nil { m[normCode] = user }
+                    byExactCode[reg] = m
+                }
+                if core.count >= 2 {
+                    var m = byCoreCode[reg] ?? [:]
+                    if m[core] == nil { m[core] = user }
+                    byCoreCode[reg] = m
+                }
+                if numKey.count >= 2 {
+                    var m = byNumKey[reg] ?? [:]
+                    if m[numKey] == nil { m[numKey] = user }
+                    byNumKey[reg] = m
+                }
+                var uMap = byUsername[reg] ?? [:]
+                uMap[user.lowercased()] = user
+                byUsername[reg] = uMap
+
+                var crossMap = byCrossRowUser[reg] ?? [:]
+                for (_, otherUser) in row.usersByRegion {
+                    let key = otherUser.lowercased()
+                    if crossMap[key] == nil { crossMap[key] = user }
+                }
+                byCrossRowUser[reg] = crossMap
+
+                if let affId = row.affIdsByRegion[reg], !affId.isEmpty {
+                    var affMap = byAffId[reg] ?? [:]
+                    if affMap[affId] == nil { affMap[affId] = user }
+                    byAffId[reg] = affMap
+                }
             }
         }
 
@@ -112,25 +186,38 @@ final class ShopeeRepository: @unchecked Sendable {
 
         var updates: [(accountId: Int64, username: String, password: String)] = []
         var matchedKeysForNew: Set<String> = []
+        var matchedByRegion: [ShopeeRegion: Int] = [:]
+        var unmatchedSamples: [String] = []
         var skipped = 0
 
         for acc in scopedAccounts {
             let normName = acc.name.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-            let suffix = stripRegionPrefix(normName)
+            let core = extractCoreCode(normName)
+            let numKey = extractTrailingNumber(normName)
+            let lowerName = acc.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let digitsOnly = String(acc.name.filter { $0.isNumber })
 
-            let matchedUser = byExactCode[normName]?.usersByRegion[acc.region]
-                ?? bySuffix[suffix]?.usersByRegion[acc.region]
-                ?? byUsername[acc.region]?[acc.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()]
+            let matchedUser = byExactCode[acc.region]?[normName]
+                ?? byCoreCode[acc.region]?[core]
+                ?? byNumKey[acc.region]?[numKey]
+                ?? byUsername[acc.region]?[lowerName]
+                ?? byCrossRowUser[acc.region]?[lowerName]
+                ?? (digitsOnly.count >= 6 ? byAffId[acc.region]?[digitsOnly] : nil)
 
             if let user = matchedUser, !user.isEmpty {
                 updates.append((accountId: acc.id, username: user, password: parsed.defaultPassword))
+                matchedByRegion[acc.region] = (matchedByRegion[acc.region] ?? 0) + 1
                 if acc.region == targetRegionForNew {
                     matchedKeysForNew.insert(normName)
-                    matchedKeysForNew.insert(suffix)
+                    if core.count >= 2 { matchedKeysForNew.insert(core) }
+                    if numKey.count >= 2 { matchedKeysForNew.insert(numKey) }
                     matchedKeysForNew.insert(user.lowercased())
                 }
             } else {
                 skipped += 1
+                if unmatchedSamples.count < 3 {
+                    unmatchedSamples.append("\(acc.name)(\(acc.region.code))")
+                }
             }
         }
 
@@ -141,18 +228,27 @@ final class ShopeeRepository: @unchecked Sendable {
             var toInsert: [ShopeeAccount] = []
             for row in parsed.rows {
                 guard let user = row.usersByRegion[targetRegionForNew] else { continue }
-                let trimmedCode = row.code.trimmingCharacters(in: .whitespacesAndNewlines)
-                let code = trimmedCode.isEmpty ? user : trimmedCode
-                let normCode = code.uppercased()
-                let suffix = stripRegionPrefix(normCode)
-                if matchedKeysForNew.contains(normCode)
-                    || matchedKeysForNew.contains(suffix)
+                let rawCode = row.code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? user
+                    : row.code.trimmingCharacters(in: .whitespacesAndNewlines)
+                let normRaw = rawCode.uppercased()
+                let core = extractCoreCode(normRaw)
+                let numKey = extractTrailingNumber(normRaw)
+                if matchedKeysForNew.contains(normRaw)
+                    || (core.count >= 2 && matchedKeysForNew.contains(core))
+                    || (numKey.count >= 2 && matchedKeysForNew.contains(numKey))
                     || matchedKeysForNew.contains(user.lowercased()) {
                     continue
                 }
+                let displayCode: String
+                if targetRegionForNew != .ph && normRaw.hasPrefix("PH") {
+                    displayCode = targetRegionForNew.code + String(rawCode.dropFirst(2))
+                } else {
+                    displayCode = rawCode
+                }
                 toInsert.append(
                     ShopeeAccount(
-                        name: code,
+                        name: displayCode,
                         cookieOrToken: "",
                         region: targetRegionForNew,
                         groupName: insertGroupName,
@@ -167,9 +263,21 @@ final class ShopeeRepository: @unchecked Sendable {
         }
 
         let scopeLabel = filterBySpecificGroup ? " [\(trimmedGrp)]" : ""
-        var parts = ["Đã nạp User/Pass\(scopeLabel) cho \(updatedCount) TK (pass: \(parsed.defaultPassword))"]
-        if insertedCount > 0 { parts.append("Thêm mới \(insertedCount) TK") }
-        if skipped > 0 && onlyExisting { parts.append("Không khớp \(skipped) TK") }
+        let breakdown = ShopeeRegion.allCases.compactMap { reg -> String? in
+            guard let c = matchedByRegion[reg], c > 0 else { return nil }
+            return "\(c) \(reg.code)"
+        }.joined(separator: ", ")
+
+        var msg = "Đã nạp User/Pass\(scopeLabel) cho \(updatedCount) TK"
+        if !breakdown.isEmpty { msg += " (\(breakdown))" }
+        msg += " • pass: \(parsed.defaultPassword)"
+        if insertedCount > 0 { msg += " • Thêm mới \(insertedCount) TK \(targetRegionForNew.code)" }
+        if skipped > 0 && onlyExisting {
+            msg += " • Không khớp \(skipped) TK"
+            if updatedCount == 0 && !unmatchedSamples.isEmpty {
+                msg += " (vd: \(unmatchedSamples.joined(separator: ", ")))"
+            }
+        }
 
         return GoogleSheetSyncResult(
             success: true,
@@ -177,7 +285,7 @@ final class ShopeeRepository: @unchecked Sendable {
             insertedCount: insertedCount,
             skippedCount: skipped,
             detectedPassword: parsed.defaultPassword,
-            message: parts.joined(separator: " • ")
+            message: msg
         )
     }
 
@@ -189,6 +297,14 @@ final class ShopeeRepository: @unchecked Sendable {
             clicks: clicks,
             orders: orders
         )
+    }
+
+    func getAllDailyReports() async -> [DailyReportRecord] {
+        return await storage.getAllDailyReports()
+    }
+
+    func saveDailyReportsBatch(_ records: [DailyReportRecord]) async -> Int {
+        return await storage.saveDailyReportsBatch(records)
     }
 
     func silentRefreshAccountCookie(

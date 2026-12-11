@@ -39,13 +39,14 @@ struct AddAccountSheet: View {
         self.currentReportDate = currentReportDate
         self.existingDetail = existingDetail
         self.defaultRegion = defaultRegion
-        var mergedGroups: [String] = [AccountGroups.defaultGroup]
+        var mergedGroups: [String] = []
         for g in availableGroups + [existingAccount?.groupName ?? "", defaultGroup] {
             let trimmed = g.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty && trimmed != AccountGroups.allFilter && !mergedGroups.contains(trimmed) {
                 mergedGroups.append(trimmed)
             }
         }
+        if mergedGroups.isEmpty { mergedGroups = [AccountGroups.defaultGroup] }
         self.availableGroups = mergedGroups
         self.defaultGroup = defaultGroup
         self.onDismiss = onDismiss

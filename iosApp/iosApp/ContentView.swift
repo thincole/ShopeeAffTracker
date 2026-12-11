@@ -10,6 +10,7 @@ private enum ActiveHomeSheet: Identifiable {
     case accountHistory(ShopeeAccount)
     case phoneSignSettings
     case manageGroups
+    case bulkMoveGroup
 
     var id: String {
         switch self {
@@ -20,6 +21,7 @@ private enum ActiveHomeSheet: Identifiable {
         case .accountHistory(let acc): return "history_\(acc.id)"
         case .phoneSignSettings: return "phoneSignSettings"
         case .manageGroups: return "manageGroups"
+        case .bulkMoveGroup: return "bulkMoveGroup"
         }
     }
 }
@@ -30,6 +32,8 @@ struct ContentView: View {
     @State private var activeSheet: ActiveHomeSheet? = nil
     @State private var pendingAfterSheetDismiss: (() -> Void)? = nil
     @State private var accountPendingDelete: ShopeeAccount? = nil
+    @State private var showBulkDeleteConfirm: Bool = false
+    @State private var showSearchBar: Bool = false
 
     var body: some View {
         Group {
@@ -51,11 +55,16 @@ struct ContentView: View {
                         totalAccounts: viewModel.accounts.count,
                         totalGroups: viewModel.availableGroups.count,
                         financeSettings: viewModel.financeSettings,
+                        isFetchingRates: viewModel.isFetchingRates,
+                        rateFetchStatus: viewModel.rateFetchStatus,
                         phoneSignConfig: viewModel.phoneSignConfig,
                         phoneSignTestStatus: viewModel.phoneSignTestStatus,
                         onSaveFinance: { cfg in viewModel.saveFinanceSettings(cfg) },
+                        onFetchLiveRates: { viewModel.fetchLiveExchangeRates() },
                         onSavePhoneSign: { cfg in viewModel.savePhoneSignConfig(cfg) },
-                        onTestPhoneSign: { cfg in viewModel.testPhoneSignConnection(cfg) }
+                        onTestPhoneSign: { cfg in viewModel.testPhoneSignConnection(cfg) },
+                        onExportFullBackup: { viewModel.prepareFullBackupJson() },
+                        onImportFullBackup: { viewModel.isShowingBackupImporter = true }
                     )
                     .tabItem {
                         Image(systemName: "gearshape.fill")
@@ -67,6 +76,27 @@ struct ContentView: View {
             }
         }
         .overlay(toastOverlay, alignment: .bottom)
+        .background(
+            Color.clear
+                .fileImporter(
+                    isPresented: $viewModel.isShowingBackupImporter,
+                    allowedContentTypes: [.json, .plainText],
+                    allowsMultipleSelection: false
+                ) { result in
+                    viewModel.handleBackupImportResult(result)
+                }
+        )
+        .background(
+            Color.clear
+                .fileExporter(
+                    isPresented: $viewModel.isShowingBackupExporter,
+                    document: viewModel.backupDocument,
+                    contentType: .json,
+                    defaultFilename: "ShopeeCD_FullBackup.json"
+                ) { result in
+                    viewModel.handleBackupExportResult(result)
+                }
+        )
     }
 
     private var mainHomeBody: some View {
@@ -74,10 +104,12 @@ struct ContentView: View {
             AppTheme.screenBackground.ignoresSafeArea()
 
             ScrollView {
-                VStack(spacing: 12) {
+                VStack(spacing: 8) {
                     headerSection
-                    marketFilterBar
-                    groupFilterBar
+                    VStack(spacing: 6) {
+                        marketFilterBar
+                        groupFilterBar
+                    }
                     dateSelectorCard
                     totalCommissionCard
                     actionButtonsRow
@@ -86,11 +118,31 @@ struct ContentView: View {
                         statusBannerView(banner)
                     }
                     accountsListHeader
+                    if viewModel.sortOrder != .default && !showSearchBar && viewModel.searchQuery.isEmpty {
+                        HStack {
+                            Button(action: { viewModel.sortOrder = .default }) {
+                                Text("Xếp: \(viewModel.sortOrder.label) ✕")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(AppTheme.shopeeOrange)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(AppTheme.shopeeOrangeLight)
+                                    .cornerRadius(8)
+                            }
+                            Spacer()
+                        }
+                    }
+                    if showSearchBar || !viewModel.searchQuery.isEmpty {
+                        expandableSearchBar
+                    }
+                    if viewModel.isSelectionMode {
+                        bulkActionBar
+                    }
                     accountsListSection
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-                .padding(.bottom, 24)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .padding(.bottom, 20)
             }
             .refreshable {
                 await viewModel.refreshDataAsync()
@@ -244,6 +296,17 @@ struct ContentView: View {
                     onDeleteGroup: { name in viewModel.deleteGroup(name) },
                     onDismiss: { activeSheet = nil }
                 )
+
+            case .bulkMoveGroup:
+                BulkMoveGroupSheet(
+                    selectedCount: viewModel.selectedAccountIds.count,
+                    groups: viewModel.availableGroups,
+                    onMoveToGroup: { targetGrp in
+                        activeSheet = nil
+                        viewModel.moveSelectedAccountsToGroup(targetGrp)
+                    },
+                    onDismiss: { activeSheet = nil }
+                )
             }
         }
         .fullScreenCover(isPresented: $viewModel.showShopeeLoginSheet) {
@@ -296,12 +359,20 @@ struct ContentView: View {
         } message: {
             Text("Xóa tài khoản '\(accountPendingDelete?.name ?? "")' và toàn bộ lịch sử báo cáo của tài khoản này?")
         }
+        .alert("Xóa \(viewModel.selectedAccountIds.count) tài khoản?", isPresented: $showBulkDeleteConfirm) {
+            Button("Xóa", role: .destructive) {
+                viewModel.deleteSelectedAccounts()
+            }
+            Button("Hủy", role: .cancel) {}
+        } message: {
+            Text("Xóa toàn bộ các tài khoản đã chọn cùng lịch sử báo cáo của chúng?")
+        }
     }
 
     // MARK: - Sections
 
     private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.11"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.12"
     }
 
     private var headerSection: some View {
@@ -472,12 +543,12 @@ struct ContentView: View {
             }
             .fixedSize(horizontal: true, vertical: false)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
         .background(AppTheme.cardBackgroundLightYellow)
-        .cornerRadius(16)
+        .cornerRadius(14)
         .overlay(
-            RoundedRectangle(cornerRadius: 16)
+            RoundedRectangle(cornerRadius: 14)
                 .stroke(AppTheme.cardBorderYellow, lineWidth: 1)
         )
     }
@@ -503,78 +574,78 @@ struct ContentView: View {
         let groupSuffix = viewModel.selectedGroupFilter == AccountGroups.allFilter ? "" : " • \(viewModel.selectedGroupFilter)"
         let footerText = "\(totalAccounts) tài khoản\(groupSuffix)" + (lastUpdated.isEmpty ? "" : " ▪ Cập nhật \(lastUpdated)")
 
-        return VStack(alignment: .leading, spacing: 6) {
+        return VStack(alignment: .leading, spacing: 4) {
             Text("TỔNG HOA HỒNG CHUYỂN ĐỔI")
-                .font(.system(size: 14, weight: .bold))
+                .font(.system(size: 13, weight: .bold))
                 .foregroundColor(Color.white.opacity(0.9))
 
             Text(viewModel.selectedReportDate)
-                .font(.system(size: 13))
+                .font(.system(size: 12))
                 .foregroundColor(Color.white.opacity(0.85))
 
             Text("💰 \(formattedCommission)")
-                .font(.system(size: 28, weight: .heavy))
+                .font(.system(size: 26, weight: .heavy))
                 .foregroundColor(.white)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
-                .padding(.top, 4)
+                .padding(.top, 2)
 
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text("Thực nhận (\(fin.formattedSharePercent))")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(Color.white.opacity(0.92))
-                    Spacer()
-                    Text(formattedNetVnd)
-                        .font(.system(size: 17, weight: .heavy))
-                        .foregroundColor(.white)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                }
+            if region != .vn {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text("Thực nhận (\(fin.formattedSharePercent))")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(Color.white.opacity(0.92))
+                        Spacer()
+                        Text(formattedNetVnd)
+                            .font(.system(size: 17, weight: .heavy))
+                            .foregroundColor(.white)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                    }
 
-                if region != .vn {
                     Text("Quy đổi gốc: \(formattedGrossVnd) (1 \(currency) = \(fin.formattedRate(region)) đ)")
                         .font(.system(size: 11))
                         .foregroundColor(Color.white.opacity(0.82))
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
                 }
+                .padding(.horizontal, 11)
+                .padding(.vertical, 8)
+                .background(Color.white.opacity(0.16))
+                .cornerRadius(11)
+                .padding(.top, 3)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .background(Color.white.opacity(0.16))
-            .cornerRadius(12)
-            .padding(.top, 4)
 
             Rectangle()
                 .fill(Color.white.opacity(0.25))
                 .frame(height: 1)
-                .padding(.vertical, 6)
+                .padding(.vertical, 5)
 
             Text(footerText)
                 .font(.system(size: 12))
                 .foregroundColor(Color.white.opacity(0.85))
         }
-        .padding(20)
+        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(AppTheme.shopeeOrange)
-        .cornerRadius(22)
+        .cornerRadius(20)
     }
 
     private var actionButtonsRow: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             Button(action: { activeSheet = .addAccount }) {
                 HStack(spacing: 4) {
                     Image(systemName: "plus")
-                        .font(.system(size: 14, weight: .bold))
-                    Text("Thêm TK")
                         .font(.system(size: 13, weight: .bold))
+                    Text("Thêm TK")
+                        .font(.system(size: 12, weight: .bold))
                 }
                 .foregroundColor(.white)
                 .frame(maxWidth: .infinity)
-                .frame(height: 44)
+                .frame(height: 39)
                 .background(AppTheme.shopeeOrange)
-                .cornerRadius(14)
+                .cornerRadius(12)
             }
 
             Button(action: {
@@ -583,7 +654,7 @@ struct ContentView: View {
             }) {
                 HStack(spacing: 4) {
                     Image(systemName: "square.and.arrow.down")
-                        .font(.system(size: 13, weight: .bold))
+                        .font(.system(size: 12, weight: .bold))
                     Text("Nhập/Sheet")
                         .font(.system(size: 12, weight: .bold))
                         .lineLimit(1)
@@ -591,11 +662,11 @@ struct ContentView: View {
                 }
                 .foregroundColor(AppTheme.shopeeOrange)
                 .frame(maxWidth: .infinity)
-                .frame(height: 44)
+                .frame(height: 39)
                 .background(Color.white)
-                .cornerRadius(14)
+                .cornerRadius(12)
                 .overlay(
-                    RoundedRectangle(cornerRadius: 14)
+                    RoundedRectangle(cornerRadius: 12)
                         .stroke(AppTheme.shopeeOrange.opacity(0.7), lineWidth: 1)
                 )
             }
@@ -603,17 +674,17 @@ struct ContentView: View {
             Button(action: { viewModel.prepareExportTxt() }) {
                 HStack(spacing: 4) {
                     Image(systemName: "square.and.arrow.up")
-                        .font(.system(size: 13, weight: .bold))
+                        .font(.system(size: 12, weight: .bold))
                     Text("Xuất TXT")
-                        .font(.system(size: 13, weight: .bold))
+                        .font(.system(size: 12, weight: .bold))
                 }
                 .foregroundColor(AppTheme.shopeeOrange)
                 .frame(maxWidth: .infinity)
-                .frame(height: 44)
+                .frame(height: 39)
                 .background(Color.white)
-                .cornerRadius(14)
+                .cornerRadius(12)
                 .overlay(
-                    RoundedRectangle(cornerRadius: 14)
+                    RoundedRectangle(cornerRadius: 12)
                         .stroke(AppTheme.shopeeOrange.opacity(0.7), lineWidth: 1)
                 )
             }
@@ -630,16 +701,16 @@ struct ContentView: View {
                             .scaleEffect(0.75)
                     } else {
                         Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 13, weight: .bold))
+                            .font(.system(size: 12, weight: .bold))
                     }
                     Text(viewModel.isLoading ? "Đang lấy..." : "Lấy Hoa Hồng")
-                        .font(.system(size: 13, weight: .bold))
+                        .font(.system(size: 12, weight: .bold))
                 }
                 .foregroundColor(.white)
                 .frame(maxWidth: .infinity)
-                .frame(height: 42)
+                .frame(height: 38)
                 .background(Color(red: 0.12, green: 0.16, blue: 0.22))
-                .cornerRadius(12)
+                .cornerRadius(11)
             }
             .disabled(viewModel.isLoading || viewModel.isFetchingVideoClicks)
 
@@ -651,18 +722,18 @@ struct ContentView: View {
                             .scaleEffect(0.75)
                     } else {
                         Image(systemName: "play.rectangle.fill")
-                            .font(.system(size: 13, weight: .bold))
+                            .font(.system(size: 12, weight: .bold))
                     }
                     Text(viewModel.isFetchingVideoClicks ? "Đang lấy..." : "Video & Click")
-                        .font(.system(size: 13, weight: .bold))
+                        .font(.system(size: 12, weight: .bold))
                 }
                 .foregroundColor(AppTheme.shopeeOrange)
                 .frame(maxWidth: .infinity)
-                .frame(height: 42)
+                .frame(height: 38)
                 .background(Color.white)
-                .cornerRadius(12)
+                .cornerRadius(11)
                 .overlay(
-                    RoundedRectangle(cornerRadius: 12)
+                    RoundedRectangle(cornerRadius: 11)
                         .stroke(AppTheme.shopeeOrange.opacity(0.65), lineWidth: 1)
                 )
             }
@@ -694,39 +765,144 @@ struct ContentView: View {
 
     private var accountsListHeader: some View {
         HStack {
-            HStack(spacing: 6) {
-                Text("DANH SÁCH TÀI KHOẢN (\(viewModel.filteredAccounts.count))")
-                    .font(.system(size: 13, weight: .bold))
+            HStack(spacing: 5) {
+                Text("DANH SÁCH (\(viewModel.filteredAccounts.count))")
+                    .font(.system(size: 12, weight: .bold))
                     .foregroundColor(AppTheme.textSecondaryGray)
 
                 if viewModel.dieCount > 0 {
                     Button(action: { viewModel.toggleOnlyDeadFilter() }) {
-                        Text("⚠️ Die: \(viewModel.dieCount)\(viewModel.onlyDeadFilter ? " (lọc)" : "")")
-                            .font(.system(size: 12, weight: .bold))
+                        Text("⚠ Die: \(viewModel.dieCount)\(viewModel.onlyDeadFilter ? " ✓" : "")")
+                            .font(.system(size: 11, weight: .bold))
                             .foregroundColor(viewModel.onlyDeadFilter ? .white : AppTheme.shopeeRed)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
                             .background(viewModel.onlyDeadFilter ? AppTheme.shopeeRed : Color(red: 1.0, green: 0.89, blue: 0.89))
-                            .cornerRadius(10)
+                            .cornerRadius(9)
                     }
                 }
             }
 
             Spacer()
 
-            if viewModel.isLoading {
-                ProgressView()
-                    .progressViewStyle(CircularProgressViewStyle(tint: AppTheme.shopeeOrange))
-                    .scaleEffect(0.85)
-            } else {
-                Button(action: { viewModel.refreshData() }) {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 17, weight: .bold))
-                        .foregroundColor(AppTheme.shopeeOrange)
+            HStack(spacing: 8) {
+                Button(action: {
+                    if showSearchBar && !viewModel.searchQuery.isEmpty {
+                        viewModel.searchQuery = ""
+                    }
+                    showSearchBar.toggle()
+                }) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor((showSearchBar || !viewModel.searchQuery.isEmpty) ? AppTheme.shopeeOrange : AppTheme.textSecondaryGray)
+                }
+
+                Menu {
+                    ForEach(AccountSortOrder.allCases) { order in
+                        Button(action: { viewModel.sortOrder = order }) {
+                            if viewModel.sortOrder == order {
+                                Label(order.label, systemImage: "checkmark")
+                            } else {
+                                Text(order.label)
+                            }
+                        }
+                    }
+                } label: {
+                    Image(systemName: "arrow.up.arrow.down")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(viewModel.sortOrder != .default ? AppTheme.shopeeOrange : AppTheme.textSecondaryGray)
+                }
+
+                Button(action: { viewModel.toggleSelectionMode() }) {
+                    Text(viewModel.isSelectionMode ? "Xong" : "Chọn")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundColor(viewModel.isSelectionMode ? .white : AppTheme.textPrimaryDark)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(viewModel.isSelectionMode ? Color(red: 0.12, green: 0.16, blue: 0.22) : Color.white)
+                        .cornerRadius(9)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 9)
+                                .stroke(viewModel.isSelectionMode ? Color.clear : Color.gray.opacity(0.32), lineWidth: 1)
+                        )
                 }
             }
         }
         .padding(.top, 2)
+    }
+
+    private var expandableSearchBar: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 13))
+                .foregroundColor(AppTheme.textSecondaryGray)
+            TextField("Tìm tên TK / user...", text: $viewModel.searchQuery)
+                .font(.system(size: 13))
+                .autocapitalization(.none)
+                .disableAutocorrection(true)
+            Button(action: {
+                viewModel.searchQuery = ""
+                showSearchBar = false
+            }) {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 15))
+                    .foregroundColor(AppTheme.textSecondaryGray)
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 36)
+        .background(Color.white)
+        .cornerRadius(10)
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(Color.gray.opacity(0.28), lineWidth: 1)
+        )
+    }
+
+    private var bulkActionBar: some View {
+        let visibleIds = Set(viewModel.displayedAccounts.map { $0.id })
+        let allSelected = !visibleIds.isEmpty && visibleIds.isSubset(of: viewModel.selectedAccountIds)
+        return HStack(spacing: 6) {
+            Text("Chọn: \(viewModel.selectedAccountIds.count)")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundColor(.white)
+
+            Spacer()
+
+            Button(action: {
+                if allSelected { viewModel.clearSelection() } else { viewModel.selectAllDisplayed() }
+            }) {
+                Text(allSelected ? "Bỏ chọn" : "Chọn hết")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundColor(Color(red: 0.58, green: 0.77, blue: 0.99))
+            }
+
+            Button(action: { activeSheet = .bulkMoveGroup }) {
+                Text("Chuyển nhóm")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(viewModel.selectedAccountIds.isEmpty ? AppTheme.shopeeOrange.opacity(0.45) : AppTheme.shopeeOrange)
+                    .cornerRadius(8)
+            }
+            .disabled(viewModel.selectedAccountIds.isEmpty)
+
+            Button(action: { showBulkDeleteConfirm = true }) {
+                Text("Xóa")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .background(viewModel.selectedAccountIds.isEmpty ? AppTheme.shopeeRed.opacity(0.45) : AppTheme.shopeeRed)
+                    .cornerRadius(8)
+            }
+            .disabled(viewModel.selectedAccountIds.isEmpty)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(Color(red: 0.12, green: 0.16, blue: 0.22))
+        .cornerRadius(12)
     }
 
     private var accountsListSection: some View {
@@ -760,9 +936,15 @@ struct ContentView: View {
                         isAmountVisible: viewModel.isAmountVisible,
                         isBusy: viewModel.busyAccountId == account.id,
                         showGroupBadge: showGroupBadge,
+                        isSelectionMode: viewModel.isSelectionMode,
+                        isSelected: viewModel.selectedAccountIds.contains(account.id),
                         onTap: {
-                            viewModel.openAccountHistory(account)
-                            activeSheet = .accountHistory(account)
+                            if viewModel.isSelectionMode {
+                                viewModel.toggleSelectAccount(account.id)
+                            } else {
+                                viewModel.openAccountHistory(account)
+                                activeSheet = .accountHistory(account)
+                            }
                         },
                         onGetCookie: {
                             viewModel.triggerGetCookie(for: account)
@@ -805,11 +987,16 @@ private struct SettingsTabView: View {
     let totalAccounts: Int
     let totalGroups: Int
     let financeSettings: FinanceSettingsConfig
+    let isFetchingRates: Bool
+    let rateFetchStatus: String
     let phoneSignConfig: PhoneSignConfig
     let phoneSignTestStatus: String
     let onSaveFinance: (FinanceSettingsConfig) -> Void
+    let onFetchLiveRates: () -> Void
     let onSavePhoneSign: (PhoneSignConfig) -> Void
     let onTestPhoneSign: (PhoneSignConfig) -> Void
+    let onExportFullBackup: () -> Void
+    let onImportFullBackup: () -> Void
 
     @State private var shareStr: String
     @State private var phRateStr: String
@@ -825,21 +1012,31 @@ private struct SettingsTabView: View {
         totalAccounts: Int,
         totalGroups: Int,
         financeSettings: FinanceSettingsConfig,
+        isFetchingRates: Bool,
+        rateFetchStatus: String,
         phoneSignConfig: PhoneSignConfig,
         phoneSignTestStatus: String,
         onSaveFinance: @escaping (FinanceSettingsConfig) -> Void,
+        onFetchLiveRates: @escaping () -> Void,
         onSavePhoneSign: @escaping (PhoneSignConfig) -> Void,
-        onTestPhoneSign: @escaping (PhoneSignConfig) -> Void
+        onTestPhoneSign: @escaping (PhoneSignConfig) -> Void,
+        onExportFullBackup: @escaping () -> Void,
+        onImportFullBackup: @escaping () -> Void
     ) {
         self.appVersion = appVersion
         self.totalAccounts = totalAccounts
         self.totalGroups = totalGroups
         self.financeSettings = financeSettings
+        self.isFetchingRates = isFetchingRates
+        self.rateFetchStatus = rateFetchStatus
         self.phoneSignConfig = phoneSignConfig
         self.phoneSignTestStatus = phoneSignTestStatus
         self.onSaveFinance = onSaveFinance
+        self.onFetchLiveRates = onFetchLiveRates
         self.onSavePhoneSign = onSavePhoneSign
         self.onTestPhoneSign = onTestPhoneSign
+        self.onExportFullBackup = onExportFullBackup
+        self.onImportFullBackup = onImportFullBackup
 
         _shareStr = State(initialValue: Self.cleanNumber(financeSettings.sharePercent))
         _phRateStr = State(initialValue: Self.cleanNumber(financeSettings.phRateVnd))
@@ -876,7 +1073,7 @@ private struct SettingsTabView: View {
         let phRate = parsePositive(phRateStr, fallback: financeSettings.phRateVnd)
         let sampleNet = Int64((1000.0 * phRate * (share / 100.0)).rounded())
         let shareTxt = Self.cleanNumber(share)
-        return "🇻🇳 Việt Nam cố định 1 VNĐ • VD: 1.000 ₱ × \(Self.cleanNumber(phRate)) × \(shareTxt)% = \(AppFormatters.formatDots(sampleNet)) VNĐ"
+        return "🇻🇳 Việt Nam giữ nguyên hoa hồng gốc (không quy đổi) • VD: 1.000 ₱ × \(Self.cleanNumber(phRate)) × \(shareTxt)% = \(AppFormatters.formatDots(sampleNet)) VNĐ"
     }
 
     var body: some View {
@@ -904,7 +1101,7 @@ private struct SettingsTabView: View {
                         Text("🇵🇭 Philippines (1 ₱)")
                             .font(.system(size: 14))
                         Spacer()
-                        TextField("440", text: $phRateStr)
+                        TextField("446", text: $phRateStr)
                             .keyboardType(.decimalPad)
                             .multilineTextAlignment(.trailing)
                             .frame(width: 100)
@@ -917,7 +1114,7 @@ private struct SettingsTabView: View {
                         Text("🇮🇩 Indonesia (1 Rp)")
                             .font(.system(size: 14))
                         Spacer()
-                        TextField("1.6", text: $idRateStr)
+                        TextField("1.56", text: $idRateStr)
                             .keyboardType(.decimalPad)
                             .multilineTextAlignment(.trailing)
                             .frame(width: 100)
@@ -930,7 +1127,7 @@ private struct SettingsTabView: View {
                         Text("🇲🇾 Malaysia (1 RM)")
                             .font(.system(size: 14))
                         Spacer()
-                        TextField("5800", text: $myRateStr)
+                        TextField("6918", text: $myRateStr)
                             .keyboardType(.decimalPad)
                             .multilineTextAlignment(.trailing)
                             .frame(width: 100)
@@ -939,14 +1136,43 @@ private struct SettingsTabView: View {
                             .foregroundColor(AppTheme.textSecondaryGray)
                     }
 
+                    Button(action: {
+                        dismissKeyboard()
+                        onFetchLiveRates()
+                    }) {
+                        HStack(spacing: 6) {
+                            if isFetchingRates {
+                                ProgressView()
+                                    .progressViewStyle(CircularProgressViewStyle(tint: AppTheme.shopeeOrange))
+                                    .scaleEffect(0.8)
+                            } else {
+                                Image(systemName: "arrow.triangle.2.circlepath")
+                                    .font(.system(size: 13, weight: .bold))
+                            }
+                            Text(isFetchingRates ? "Đang lấy tỷ giá hôm nay..." : "Lấy tỷ giá hôm nay (+10% thực tế)")
+                                .font(.system(size: 13, weight: .bold))
+                        }
+                        .foregroundColor(AppTheme.shopeeOrange)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(isFetchingRates)
+
+                    if !rateFetchStatus.isEmpty {
+                        Text(rateFetchStatus)
+                            .font(.system(size: 12))
+                            .foregroundColor(rateFetchStatus.hasPrefix("Tỷ giá") ? .green : AppTheme.shopeeRed)
+                    }
+
                     HStack(spacing: 10) {
                         Button(action: {
                             dismissKeyboard()
                             let cfg = FinanceSettingsConfig(
                                 sharePercent: min(max(parsePositive(shareStr, fallback: 63.0), 0.1), 100.0),
-                                phRateVnd: parsePositive(phRateStr, fallback: 440.0),
-                                idRateVnd: parsePositive(idRateStr, fallback: 1.6),
-                                myRateVnd: parsePositive(myRateStr, fallback: 5800.0)
+                                phRateVnd: parsePositive(phRateStr, fallback: 446.0),
+                                idRateVnd: parsePositive(idRateStr, fallback: 1.56),
+                                myRateVnd: parsePositive(myRateStr, fallback: 6918.0)
                             )
                             onSaveFinance(cfg)
                         }) {
@@ -964,9 +1190,9 @@ private struct SettingsTabView: View {
                             dismissKeyboard()
                             let def = FinanceSettingsConfig()
                             shareStr = "63"
-                            phRateStr = "440"
-                            idRateStr = "1.6"
-                            myRateStr = "5800"
+                            phRateStr = "446"
+                            idRateStr = "1.56"
+                            myRateStr = "6918"
                             onSaveFinance(def)
                         }) {
                             Text("Mặc định")
@@ -997,6 +1223,35 @@ private struct SettingsTabView: View {
                         .autocapitalization(.none)
                         .disableAutocorrection(true)
 
+                    Button(action: {
+                        dismissKeyboard()
+                        onFetchLiveRates()
+                    }) {
+                        HStack(spacing: 6) {
+                            if isFetchingRates {
+                                ProgressView()
+                                    .progressViewStyle(CircularProgressViewStyle(tint: AppTheme.shopeeOrange))
+                                    .scaleEffect(0.8)
+                            } else {
+                                Image(systemName: "arrow.triangle.2.circlepath")
+                                    .font(.system(size: 13, weight: .bold))
+                            }
+                            Text(isFetchingRates ? "Đang lấy tỷ giá hôm nay..." : "Lấy tỷ giá hôm nay (Online)")
+                                .font(.system(size: 13, weight: .bold))
+                        }
+                        .foregroundColor(AppTheme.shopeeOrange)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(isFetchingRates)
+
+                    if !rateFetchStatus.isEmpty {
+                        Text(rateFetchStatus)
+                            .font(.system(size: 12))
+                            .foregroundColor(rateFetchStatus.hasPrefix("Tỷ giá") ? .green : AppTheme.shopeeRed)
+                    }
+
                     HStack(spacing: 10) {
                         Button("Test kết nối") {
                             onTestPhoneSign(PhoneSignConfig(enabled: signEnabled, baseUrl: signUrl, apiKey: signApiKey))
@@ -1022,6 +1277,42 @@ private struct SettingsTabView: View {
                     }
                 }
 
+                Section(
+                    header: Text("Sao lưu & Khôi phục toàn bộ (.JSON)"),
+                    footer: Text("Gom đủ tài khoản, cookie, nhóm, lịch sử doanh thu, số video, tỷ giá & link Google Sheet (dùng chung Android ↔ iPhone — rất tiện khi cài lại Sideloadly).")
+                ) {
+                    HStack(spacing: 10) {
+                        Button(action: {
+                            dismissKeyboard()
+                            onExportFullBackup()
+                        }) {
+                            Text("Sao lưu .JSON")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundColor(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .background(AppTheme.shopeeOrange)
+                                .cornerRadius(10)
+                        }
+                        .buttonStyle(.borderless)
+
+                        Button(action: {
+                            dismissKeyboard()
+                            onImportFullBackup()
+                        }) {
+                            Text("Khôi phục .JSON")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundColor(AppTheme.shopeeOrange)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .background(AppTheme.shopeeOrangeLight)
+                                .cornerRadius(10)
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                    .padding(.vertical, 4)
+                }
+
                 Section(header: Text("Thông tin")) {
                     HStack {
                         Text("Phiên bản")
@@ -1039,6 +1330,12 @@ private struct SettingsTabView: View {
             }
             .navigationTitle("Cài Đặt")
             .navigationBarTitleDisplayMode(.inline)
+            .onChange(of: financeSettings) { newCfg in
+                shareStr = Self.cleanNumber(newCfg.sharePercent)
+                phRateStr = Self.cleanNumber(newCfg.phRateVnd)
+                idRateStr = Self.cleanNumber(newCfg.idRateVnd)
+                myRateStr = Self.cleanNumber(newCfg.myRateVnd)
+            }
         }
         .navigationViewStyle(.stack)
     }
@@ -1161,7 +1458,7 @@ private struct ManageGroupsSheet: View {
 
                 Section(
                     header: Text("Danh sách nhóm"),
-                    footer: Text("Xóa nhóm chỉ chuyển tài khoản về \"Mặc định\", không xóa tài khoản.")
+                    footer: Text("Bấm bút chì để đổi tên bất kỳ nhóm nào. Xóa nhóm chỉ chuyển TK sang nhóm đầu tiên, không mất TK.")
                 ) {
                     ForEach(groups, id: \.self) { grp in
                         if renamingGroup == grp {
@@ -1187,17 +1484,17 @@ private struct ManageGroupsSheet: View {
                                         .foregroundColor(AppTheme.textSecondaryGray)
                                 }
                                 Spacer()
-                                if grp != AccountGroups.defaultGroup {
-                                    Button(action: {
-                                        renamingGroup = grp
-                                        renameText = grp
-                                    }) {
-                                        Image(systemName: "pencil")
-                                            .foregroundColor(AppTheme.textSecondaryGray)
-                                    }
-                                    .buttonStyle(.borderless)
-                                    .padding(.trailing, 8)
+                                Button(action: {
+                                    renamingGroup = grp
+                                    renameText = grp
+                                }) {
+                                    Image(systemName: "pencil")
+                                        .foregroundColor(AppTheme.textSecondaryGray)
+                                }
+                                .buttonStyle(.borderless)
+                                .padding(.trailing, groups.count > 1 ? 8 : 0)
 
+                                if groups.count > 1 {
                                     Button(action: { onDeleteGroup(grp) }) {
                                         Image(systemName: "trash")
                                             .foregroundColor(AppTheme.shopeeRed)
@@ -1223,12 +1520,75 @@ private struct ManageGroupsSheet: View {
     }
 }
 
+private struct BulkMoveGroupSheet: View {
+    let selectedCount: Int
+    let groups: [String]
+    let onMoveToGroup: (String) -> Void
+    let onDismiss: () -> Void
+
+    @State private var newGroupName: String = ""
+
+    var body: some View {
+        NavigationView {
+            Form {
+                Section(header: Text("Chọn nhóm đích (\(selectedCount) TK)")) {
+                    ForEach(groups, id: \.self) { grp in
+                        Button(action: { onMoveToGroup(grp) }) {
+                            HStack {
+                                Text(grp)
+                                    .foregroundColor(AppTheme.textPrimaryDark)
+                                    .font(.system(size: 15, weight: .semibold))
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 12))
+                                    .foregroundColor(AppTheme.textSecondaryGray)
+                            }
+                        }
+                    }
+                }
+
+                Section(header: Text("Hoặc tạo nhóm mới & chuyển luôn")) {
+                    HStack(spacing: 8) {
+                        TextField("VD: Nhóm 2, Team B...", text: $newGroupName)
+                        Button("Chuyển") {
+                            let trimmed = newGroupName.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !trimmed.isEmpty { onMoveToGroup(trimmed) }
+                        }
+                        .buttonStyle(.borderless)
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(
+                            newGroupName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                ? AppTheme.shopeeOrange.opacity(0.45)
+                                : AppTheme.shopeeOrange
+                        )
+                        .cornerRadius(8)
+                        .disabled(newGroupName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+            }
+            .navigationTitle("Chuyển nhóm hàng loạt")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button("Hủy", action: onDismiss)
+                }
+            }
+        }
+        .navigationViewStyle(.stack)
+    }
+}
+
 private struct AccountItemCardView: View {
     let account: ShopeeAccount
     let detail: AccountCommissionDetail?
     let isAmountVisible: Bool
     let isBusy: Bool
     let showGroupBadge: Bool
+    let isSelectionMode: Bool
+    let isSelected: Bool
     let onTap: () -> Void
     let onGetCookie: () -> Void
     let onFetchVideoClick: () -> Void
@@ -1260,6 +1620,15 @@ private struct AccountItemCardView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(alignment: .center, spacing: 8) {
+                if isSelectionMode {
+                    Button(action: onTap) {
+                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 22))
+                            .foregroundColor(isSelected ? AppTheme.shopeeOrange : AppTheme.textSecondaryGray)
+                    }
+                    .buttonStyle(.borderless)
+                }
+
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
                         Text("\(account.name) \(account.region.flagEmoji)")

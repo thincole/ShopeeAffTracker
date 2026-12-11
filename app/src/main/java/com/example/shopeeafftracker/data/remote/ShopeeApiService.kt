@@ -1,6 +1,7 @@
 package com.example.shopeeafftracker.data.remote
 
 import com.example.shopeeafftracker.data.model.AccountCommissionDetail
+import com.example.shopeeafftracker.data.model.LiveExchangeRateResult
 import com.example.shopeeafftracker.data.model.PhoneSignConfig
 import com.example.shopeeafftracker.data.model.ReportMode
 import com.example.shopeeafftracker.data.model.ShopeeAccount
@@ -902,11 +903,59 @@ class ShopeeApiService {
         }
     }
 
+    // --- Live Exchange Rate Fetch (PHP / IDR / MYR -> VND) ---
+
+    suspend fun fetchLiveExchangeRates(): LiveExchangeRateResult = withContext(Dispatchers.IO) {
+        val urls = listOf(
+            "https://open.er-api.com/v6/latest/VND",
+            "https://api.exchangerate-api.com/v4/latest/VND"
+        )
+        for (url in urls) {
+            try {
+                val req = Request.Builder()
+                    .url(url)
+                    .addHeader("User-Agent", DESKTOP_UA)
+                    .addHeader("Accept", "application/json")
+                    .get()
+                    .build()
+                sheetClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    val text = resp.body?.string().orEmpty()
+                    if (text.isBlank()) return@use
+                    val root = JsonParser.parseString(text).asJsonObject
+                    val rates = root.getAsJsonObject("rates") ?: return@use
+                    val phpPerVnd = rates.get("PHP")?.asDouble ?: 0.0
+                    val idrPerVnd = rates.get("IDR")?.asDouble ?: 0.0
+                    val myrPerVnd = rates.get("MYR")?.asDouble ?: 0.0
+                    if (phpPerVnd > 0.0 && idrPerVnd > 0.0 && myrPerVnd > 0.0) {
+                        // Apply +10% street/real-world markup over published interbank FX rate
+                        val markup = 1.10
+                        val phVnd = kotlin.math.round((1.0 / phpPerVnd) * markup)
+                        val idVnd = kotlin.math.round(((1.0 / idrPerVnd) * markup) * 100.0) / 100.0
+                        val myVnd = kotlin.math.round((1.0 / myrPerVnd) * markup)
+                        return@withContext LiveExchangeRateResult(
+                            success = true,
+                            phRateVnd = phVnd,
+                            idRateVnd = idVnd,
+                            myRateVnd = myVnd,
+                            message = "Tỷ giá hôm nay (+10%): 1₱=${phVnd.toLong()}đ • 1Rp=${idVnd}đ • 1RM=${myVnd.toLong()}đ"
+                        )
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+        LiveExchangeRateResult(
+            success = false,
+            message = "Không lấy được tỷ giá online — kiểm tra mạng rồi thử lại"
+        )
+    }
+
     // --- Google Sheet CSV Credential Fetch & Parser ---
 
     data class SheetCredentialRow(
         val code: String,
-        val usersByRegion: Map<ShopeeRegion, String>
+        val usersByRegion: Map<ShopeeRegion, String>,
+        val affIdsByRegion: Map<ShopeeRegion, String> = emptyMap()
     )
 
     data class SheetCredentialParseResult(
@@ -953,7 +1002,7 @@ class ShopeeApiService {
                 if (rows.size < 3) {
                     return@withContext SheetCredentialParseResult(
                         success = false,
-                        errorMessage = "Sheet không có đủ dòng dữ liệu"
+                        errorMessage = "Sheet không có đủ dòng dữ liệu (${rows.size} dòng)"
                     )
                 }
 
@@ -962,6 +1011,10 @@ class ShopeeApiService {
                 val myCol = header.indexOfFirst { it == "MY" }.takeIf { it >= 0 } ?: 8
                 val idCol = header.indexOfFirst { it == "ID" }.takeIf { it >= 0 } ?: 11
                 val vnCol = header.indexOfFirst { it == "VN" }.takeIf { it >= 0 } ?: 15
+                val phAffCol = header.indexOfFirst { it == "ID AFFILIATE" || it == "ID AFF PH" }.takeIf { it >= 0 } ?: (phCol + 1)
+                val myAffCol = header.indexOfFirst { it == "ID AFF MY" }.takeIf { it >= 0 } ?: (myCol + 1)
+                val idAffCol = header.indexOfFirst { it == "ID AFF ID" }.takeIf { it >= 0 } ?: (idCol + 1)
+                val vnAffCol = header.indexOfFirst { it == "ID AFF VN" }.takeIf { it >= 0 } ?: (vnCol + 1)
                 val passCol = header.indexOfFirst {
                     it.contains("TK SHOPEE") || it == "PASS" || it == "PASSWORD" || it == "MẬT KHẨU"
                 }.takeIf { it >= 0 } ?: 3
@@ -979,21 +1032,26 @@ class ShopeeApiService {
                     val row = rows[rIdx]
                     val code = row.getOrNull(codeCol)?.trim().orEmpty()
                     val regionMap = LinkedHashMap<ShopeeRegion, String>()
+                    val affIdMap = LinkedHashMap<ShopeeRegion, String>()
 
-                    fun putIfValid(region: ShopeeRegion, colIdx: Int) {
+                    fun putIfValid(region: ShopeeRegion, colIdx: Int, affColIdx: Int) {
                         val v = row.getOrNull(colIdx)?.trim().orEmpty()
                         if (isValidShopeeUsername(v)) {
                             regionMap[region] = v
                         }
+                        val aff = row.getOrNull(affColIdx)?.trim().orEmpty()
+                        if (aff.length >= 6 && aff.all { it.isDigit() }) {
+                            affIdMap[region] = aff
+                        }
                     }
 
-                    putIfValid(ShopeeRegion.PH, phCol)
-                    putIfValid(ShopeeRegion.MY, myCol)
-                    putIfValid(ShopeeRegion.ID, idCol)
-                    putIfValid(ShopeeRegion.VN, vnCol)
+                    putIfValid(ShopeeRegion.PH, phCol, phAffCol)
+                    putIfValid(ShopeeRegion.MY, myCol, myAffCol)
+                    putIfValid(ShopeeRegion.ID, idCol, idAffCol)
+                    putIfValid(ShopeeRegion.VN, vnCol, vnAffCol)
 
                     if (code.isNotEmpty() || regionMap.isNotEmpty()) {
-                        parsedRows.add(SheetCredentialRow(code = code, usersByRegion = regionMap))
+                        parsedRows.add(SheetCredentialRow(code = code, usersByRegion = regionMap, affIdsByRegion = affIdMap))
                     }
                 }
 

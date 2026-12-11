@@ -10,6 +10,7 @@ import com.example.shopeeafftracker.data.local.PhoneSignPrefs
 import com.example.shopeeafftracker.data.local.UpdateManager
 import com.example.shopeeafftracker.data.model.AccountCommissionDetail
 import com.example.shopeeafftracker.data.model.AccountGroups
+import com.example.shopeeafftracker.data.model.AccountSortOrder
 import com.example.shopeeafftracker.data.model.FinanceSettingsConfig
 import com.example.shopeeafftracker.data.model.GoogleSheetSyncConfig
 import com.example.shopeeafftracker.data.model.PhoneSignConfig
@@ -19,6 +20,10 @@ import com.example.shopeeafftracker.data.model.ShopeeRegion
 import com.example.shopeeafftracker.data.model.SummaryCommissionReport
 import com.example.shopeeafftracker.data.remote.ShopeeApiService
 import com.example.shopeeafftracker.data.repository.ShopeeRepository
+import com.google.gson.GsonBuilder
+import com.google.gson.JsonArray
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -61,6 +66,10 @@ data class MainUiState(
     val availableGroups: List<String> = listOf(AccountGroups.DEFAULT_GROUP),
     val showManageGroupsDialog: Boolean = false,
     val onlyDeadFilter: Boolean = false,
+    val searchQuery: String = "",
+    val sortOrder: AccountSortOrder = AccountSortOrder.DEFAULT,
+    val isSelectionMode: Boolean = false,
+    val selectedAccountIds: Set<Long> = emptySet(),
     val summaryReport: SummaryCommissionReport? = null,
     val accounts: List<ShopeeAccount> = emptyList(),
     val filteredAccounts: List<ShopeeAccount> = emptyList(),
@@ -72,6 +81,8 @@ data class MainUiState(
     val showPhoneSignDialog: Boolean = false,
     val phoneSignTestStatus: String = "",
     val financeSettings: FinanceSettingsConfig = FinanceSettingsConfig(),
+    val isFetchingRates: Boolean = false,
+    val rateFetchStatus: String = "",
     val googleSheetConfig: GoogleSheetSyncConfig = GoogleSheetSyncConfig(),
     val isSyncingSheet: Boolean = false,
     val sheetSyncStatus: String = "",
@@ -153,13 +164,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun mergeGroups(accountList: List<ShopeeAccount>): List<String> {
         val saved = PhoneSignPrefs.loadSavedGroups(getApplication())
         val merged = LinkedHashSet<String>()
-        merged.add(AccountGroups.DEFAULT_GROUP)
         merged.addAll(saved)
         for (acc in accountList) {
             val g = acc.groupName.trim()
             if (g.isNotEmpty() && g != AccountGroups.ALL_FILTER) merged.add(g)
         }
-        return merged.toList()
+        return if (merged.isEmpty()) listOf(AccountGroups.DEFAULT_GROUP) else merged.toList()
     }
 
     private fun filterAccountsForUi(
@@ -203,7 +213,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 selectedMarketFilter = region,
                 filteredAccounts = filtered,
-                onlyDeadFilter = false
+                onlyDeadFilter = false,
+                selectedAccountIds = emptySet()
             )
         }
         refreshData()
@@ -217,10 +228,86 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 selectedGroupFilter = group,
                 filteredAccounts = filtered,
                 googleSheetConfig = sheetCfg,
-                onlyDeadFilter = false
+                onlyDeadFilter = false,
+                selectedAccountIds = emptySet()
             )
         }
         refreshData()
+    }
+
+    fun setSearchQuery(query: String) {
+        _uiState.update { it.copy(searchQuery = query) }
+    }
+
+    fun setSortOrder(order: AccountSortOrder) {
+        _uiState.update { it.copy(sortOrder = order) }
+    }
+
+    fun toggleSelectionMode() {
+        _uiState.update {
+            val next = !it.isSelectionMode
+            it.copy(isSelectionMode = next, selectedAccountIds = emptySet())
+        }
+    }
+
+    fun exitSelectionMode() {
+        _uiState.update { it.copy(isSelectionMode = false, selectedAccountIds = emptySet()) }
+    }
+
+    fun toggleSelectAccount(accountId: Long) {
+        _uiState.update { state ->
+            val next = if (state.selectedAccountIds.contains(accountId)) {
+                state.selectedAccountIds - accountId
+            } else {
+                state.selectedAccountIds + accountId
+            }
+            state.copy(selectedAccountIds = next)
+        }
+    }
+
+    fun selectAllVisible(accountIds: List<Long>) {
+        _uiState.update { it.copy(selectedAccountIds = accountIds.toSet()) }
+    }
+
+    fun clearSelection() {
+        _uiState.update { it.copy(selectedAccountIds = emptySet()) }
+    }
+
+    fun moveSelectedAccountsToGroup(targetGroup: String) {
+        val ids = _uiState.value.selectedAccountIds
+        val cleanGrp = targetGroup.trim().ifEmpty { AccountGroups.DEFAULT_GROUP }
+        if (ids.isEmpty()) return
+        val currentSaved = PhoneSignPrefs.loadSavedGroups(getApplication())
+        if (!currentSaved.contains(cleanGrp)) {
+            PhoneSignPrefs.saveSavedGroups(getApplication(), currentSaved + cleanGrp)
+        }
+        viewModelScope.launch {
+            val moved = repository.moveAccountsToGroup(ids, cleanGrp)
+            _uiState.update {
+                it.copy(
+                    isSelectionMode = false,
+                    selectedAccountIds = emptySet(),
+                    statusBanner = "Đã chuyển $moved TK sang nhóm \"$cleanGrp\""
+                )
+            }
+            refreshData()
+        }
+    }
+
+    fun deleteSelectedAccounts() {
+        val ids = _uiState.value.selectedAccountIds
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            val deleted = repository.deleteAccountsBatch(ids)
+            _uiState.update {
+                it.copy(
+                    isSelectionMode = false,
+                    selectedAccountIds = emptySet(),
+                    statusBanner = "Đã xóa $deleted tài khoản"
+                )
+            }
+            refreshData()
+        }
     }
 
     fun showManageGroupsDialog(show: Boolean) {
@@ -264,6 +351,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         ) {
             return false
         }
+        val oldSheetCfg = PhoneSignPrefs.loadSheetConfig(getApplication(), oldTrim)
+        PhoneSignPrefs.saveSheetConfig(getApplication(), oldSheetCfg, newTrim)
         val updatedList = _uiState.value.availableGroups.map { if (it == oldTrim) newTrim else it }.distinct()
         PhoneSignPrefs.saveSavedGroups(getApplication(), updatedList)
         val wasSelected = _uiState.value.selectedGroupFilter == oldTrim
@@ -273,7 +362,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update {
                 val filtered = filterAccountsForUi(it.accounts, it.selectedMarketFilter, nextSelected)
                 it.copy(
-                    availableGroups = mergeGroups(it.accounts),
+                    availableGroups = updatedList.ifEmpty { listOf(AccountGroups.DEFAULT_GROUP) },
                     selectedGroupFilter = nextSelected,
                     filteredAccounts = filtered,
                     statusBanner = "Đã đổi tên nhóm \"$oldTrim\" → \"$newTrim\""
@@ -286,20 +375,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteGroup(groupName: String) {
         val trimmed = groupName.trim()
-        if (trimmed.isEmpty() || trimmed == AccountGroups.DEFAULT_GROUP) return
-        val updatedList = _uiState.value.availableGroups.filter { it != trimmed }
-        PhoneSignPrefs.saveSavedGroups(getApplication(), updatedList)
+        val remaining = _uiState.value.availableGroups.filter { it != trimmed }
+        if (trimmed.isEmpty() || remaining.isEmpty()) return
+        val fallback = remaining.first()
+        PhoneSignPrefs.saveSavedGroups(getApplication(), remaining)
         val wasSelected = _uiState.value.selectedGroupFilter == trimmed
         val nextSelected = if (wasSelected) AccountGroups.ALL_FILTER else _uiState.value.selectedGroupFilter
         viewModelScope.launch {
-            repository.deleteGroupMoveToDefault(trimmed)
+            repository.deleteGroupMoveToTarget(trimmed, fallback)
             _uiState.update {
                 val filtered = filterAccountsForUi(it.accounts, it.selectedMarketFilter, nextSelected)
                 it.copy(
-                    availableGroups = updatedList.ifEmpty { listOf(AccountGroups.DEFAULT_GROUP) },
+                    availableGroups = remaining,
                     selectedGroupFilter = nextSelected,
                     filteredAccounts = filtered,
-                    statusBanner = "Đã xóa nhóm \"$trimmed\" (chuyển TK về Mặc định)"
+                    statusBanner = "Đã xóa nhóm \"$trimmed\" (chuyển TK về \"$fallback\")"
                 )
             }
             if (wasSelected) refreshData()
@@ -312,7 +402,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun activeGroupForNewAccount(): String {
         val sel = _uiState.value.selectedGroupFilter
-        return if (sel == AccountGroups.ALL_FILTER) AccountGroups.DEFAULT_GROUP else sel
+        return if (sel == AccountGroups.ALL_FILTER) {
+            _uiState.value.availableGroups.firstOrNull() ?: AccountGroups.DEFAULT_GROUP
+        } else {
+            sel
+        }
     }
 
     fun toggleOnlyDeadFilter() {
@@ -356,6 +450,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 financeSettings = config,
                 statusBanner = "Đã lưu cài đặt: Thực nhận ${config.formattedSharePercent()} • 1₱=${config.formattedRate(ShopeeRegion.PH)}đ"
             )
+        }
+    }
+
+    fun fetchLiveExchangeRates(onDone: (Boolean, String) -> Unit = { _, _ -> }) {
+        if (_uiState.value.isFetchingRates) return
+        _uiState.update { it.copy(isFetchingRates = true, rateFetchStatus = "Đang lấy tỷ giá hôm nay...") }
+        viewModelScope.launch {
+            val res = repository.fetchLiveExchangeRates()
+            if (res.success) {
+                val updated = _uiState.value.financeSettings.copy(
+                    phRateVnd = res.phRateVnd,
+                    idRateVnd = res.idRateVnd,
+                    myRateVnd = res.myRateVnd
+                )
+                PhoneSignPrefs.saveFinanceSettings(getApplication(), updated)
+                _uiState.update {
+                    it.copy(
+                        financeSettings = updated,
+                        isFetchingRates = false,
+                        rateFetchStatus = res.message
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        isFetchingRates = false,
+                        rateFetchStatus = res.message
+                    )
+                }
+            }
+            onDone(res.success, res.message)
         }
     }
 
@@ -1003,6 +1128,248 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             withContext(Dispatchers.Main) {
                 onResult(count)
+            }
+        }
+    }
+
+    // --- Full JSON Backup & Restore (#1 — cross-compatible Android <-> iOS) ---
+
+    fun exportFullBackupJsonStream(outputStream: OutputStream?, onResult: (Boolean, String) -> Unit) {
+        if (outputStream == null) {
+            onResult(false, "Không mở được file lưu")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val app = getApplication<Application>()
+                val accountList = repository.getAllAccounts()
+                val accById = accountList.associateBy { it.id }
+                val reports = repository.getAllDailyReports()
+                val savedGroups = PhoneSignPrefs.loadSavedGroups(app)
+                val finance = PhoneSignPrefs.loadFinanceSettings(app)
+                val phoneSign = PhoneSignPrefs.load(app)
+
+                val root = JsonObject()
+                root.addProperty("version", 1)
+                root.addProperty("exportedAt", SimpleDateFormat("dd-MM-yyyy HH:mm", Locale.US).format(Date()))
+
+                val groupsArr = JsonArray()
+                savedGroups.forEach { groupsArr.add(it) }
+                root.add("savedGroups", groupsArr)
+
+                val finObj = JsonObject().apply {
+                    addProperty("sharePercent", finance.sharePercent)
+                    addProperty("phRateVnd", finance.phRateVnd)
+                    addProperty("idRateVnd", finance.idRateVnd)
+                    addProperty("myRateVnd", finance.myRateVnd)
+                }
+                root.add("financeSettings", finObj)
+
+                val signObj = JsonObject().apply {
+                    addProperty("enabled", phoneSign.enabled)
+                    addProperty("baseUrl", phoneSign.baseUrl)
+                    addProperty("apiKey", phoneSign.apiKey)
+                }
+                root.add("phoneSignConfig", signObj)
+
+                val sheetsObj = JsonObject()
+                val allSheetKeys = (listOf(AccountGroups.ALL_FILTER) + savedGroups).distinct()
+                for (k in allSheetKeys) {
+                    val cfg = PhoneSignPrefs.loadSheetConfig(app, k)
+                    sheetsObj.add(k, JsonObject().apply {
+                        addProperty("sheetUrl", cfg.sheetUrl)
+                        addProperty("defaultPassword", cfg.defaultPassword)
+                        addProperty("onlyExisting", cfg.onlyExisting)
+                    })
+                }
+                root.add("sheetConfigs", sheetsObj)
+
+                val accArr = JsonArray()
+                for (acc in accountList) {
+                    accArr.add(JsonObject().apply {
+                        addProperty("name", acc.name)
+                        addProperty("cookieOrToken", acc.cookieOrToken)
+                        addProperty("region", acc.region.name)
+                        addProperty("groupName", acc.groupName.ifBlank { AccountGroups.DEFAULT_GROUP })
+                        addProperty("loginUsername", acc.loginUsername)
+                        addProperty("loginPassword", acc.loginPassword)
+                        addProperty("status", acc.status)
+                        if (acc.videoCount != null) addProperty("videoCount", acc.videoCount)
+                    })
+                }
+                root.add("accounts", accArr)
+
+                val repArr = JsonArray()
+                for (r in reports) {
+                    val acc = accById[r.accountId] ?: continue
+                    repArr.add(JsonObject().apply {
+                        addProperty("accountName", acc.name)
+                        addProperty("region", acc.region.name)
+                        addProperty("groupName", acc.groupName.ifBlank { AccountGroups.DEFAULT_GROUP })
+                        addProperty("reportDate", r.reportDate)
+                        addProperty("totalCommission", r.totalCommission)
+                        addProperty("clickCount", r.clickCount)
+                        addProperty("orderCount", r.orderCount)
+                        addProperty("itemsSold", r.itemsSold)
+                    })
+                }
+                root.add("dailyReports", repArr)
+
+                val gson = GsonBuilder().setPrettyPrinting().create()
+                outputStream.bufferedWriter().use { writer ->
+                    writer.write(gson.toJson(root))
+                }
+                val msg = "Đã sao lưu ${accountList.size} TK, ${reports.size} báo cáo ngày & cấu hình ra file JSON!"
+                withContext(Dispatchers.Main) {
+                    _uiState.update { it.copy(statusBanner = msg) }
+                    onResult(true, msg)
+                }
+            } catch (e: Exception) {
+                val msg = "Lỗi sao lưu JSON: ${e.localizedMessage ?: "Không rõ"}"
+                withContext(Dispatchers.Main) { onResult(false, msg) }
+            }
+        }
+    }
+
+    fun importFullBackupJsonStream(inputStream: InputStream?, onResult: (Boolean, String) -> Unit) {
+        if (inputStream == null) {
+            onResult(false, "Không đọc được file sao lưu")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val app = getApplication<Application>()
+                val raw = inputStream.bufferedReader().use { it.readText() }
+                val root = JsonParser.parseString(raw).asJsonObject
+
+                val restoredGroups = LinkedHashSet<String>()
+                restoredGroups.addAll(PhoneSignPrefs.loadSavedGroups(app))
+                if (root.has("savedGroups") && root.get("savedGroups").isJsonArray) {
+                    for (el in root.getAsJsonArray("savedGroups")) {
+                        val g = el.asString.trim()
+                        if (g.isNotEmpty() && g != AccountGroups.ALL_FILTER) restoredGroups.add(g)
+                    }
+                }
+
+                val parsedAccounts = ArrayList<ShopeeAccount>()
+                if (root.has("accounts") && root.get("accounts").isJsonArray) {
+                    for (el in root.getAsJsonArray("accounts")) {
+                        val o = el.asJsonObject
+                        val name = o.get("name")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+                        if (name.isEmpty()) continue
+                        val regionStr = o.get("region")?.takeIf { it.isJsonPrimitive }?.asString?.uppercase(Locale.US) ?: "VN"
+                        val region = runCatching { ShopeeRegion.valueOf(regionStr) }.getOrDefault(ShopeeRegion.VN)
+                        val grp = o.get("groupName")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+                            .ifEmpty { AccountGroups.DEFAULT_GROUP }
+                        restoredGroups.add(grp)
+                        val vc = o.get("videoCount")?.takeIf { it.isJsonPrimitive }?.asInt
+                        parsedAccounts.add(
+                            ShopeeAccount(
+                                name = name,
+                                cookieOrToken = o.get("cookieOrToken")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
+                                region = region,
+                                groupName = grp,
+                                loginUsername = o.get("loginUsername")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
+                                loginPassword = o.get("loginPassword")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
+                                status = o.get("status")?.takeIf { it.isJsonPrimitive }?.asString?.ifBlank { "Hoạt động" } ?: "Hoạt động",
+                                videoCount = vc
+                            )
+                        )
+                    }
+                }
+
+                PhoneSignPrefs.saveSavedGroups(app, restoredGroups.toList())
+                val accCount = if (parsedAccounts.isNotEmpty()) repository.addAccountsBatch(parsedAccounts) else 0
+
+                // Map (name, region, group) -> accountId to restore daily report history
+                val currentAccounts = repository.getAllAccounts()
+                val idByKey = HashMap<String, Long>()
+                for (a in currentAccounts) {
+                    val key = "${a.name}|${a.region.name}|${a.groupName.ifBlank { AccountGroups.DEFAULT_GROUP }}"
+                    idByKey[key] = a.id
+                }
+
+                val toSaveReports = ArrayList<AccountDatabaseHelper.StoredDailyReport>()
+                if (root.has("dailyReports") && root.get("dailyReports").isJsonArray) {
+                    for (el in root.getAsJsonArray("dailyReports")) {
+                        val o = el.asJsonObject
+                        val aName = o.get("accountName")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+                        val regStr = o.get("region")?.takeIf { it.isJsonPrimitive }?.asString?.uppercase(Locale.US) ?: "VN"
+                        val grp = o.get("groupName")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+                            .ifEmpty { AccountGroups.DEFAULT_GROUP }
+                        val rDate = o.get("reportDate")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+                        val accId = idByKey["$aName|$regStr|$grp"] ?: continue
+                        if (rDate.isEmpty()) continue
+                        toSaveReports.add(
+                            AccountDatabaseHelper.StoredDailyReport(
+                                accountId = accId,
+                                reportDate = rDate,
+                                totalCommission = o.get("totalCommission")?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L,
+                                clickCount = o.get("clickCount")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0,
+                                orderCount = o.get("orderCount")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0,
+                                itemsSold = o.get("itemsSold")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0
+                            )
+                        )
+                    }
+                }
+                val repCount = repository.saveDailyReportsBatch(toSaveReports)
+
+                if (root.has("financeSettings") && root.get("financeSettings").isJsonObject) {
+                    val f = root.getAsJsonObject("financeSettings")
+                    val fin = FinanceSettingsConfig(
+                        sharePercent = (f.get("sharePercent")?.takeIf { it.isJsonPrimitive }?.asDouble ?: 63.0).coerceIn(0.1, 100.0),
+                        phRateVnd = f.get("phRateVnd")?.takeIf { it.isJsonPrimitive }?.asDouble?.takeIf { it > 0 } ?: 446.0,
+                        idRateVnd = f.get("idRateVnd")?.takeIf { it.isJsonPrimitive }?.asDouble?.takeIf { it > 0 } ?: 1.56,
+                        myRateVnd = f.get("myRateVnd")?.takeIf { it.isJsonPrimitive }?.asDouble?.takeIf { it > 0 } ?: 6918.0
+                    )
+                    PhoneSignPrefs.saveFinanceSettings(app, fin)
+                }
+
+                if (root.has("phoneSignConfig") && root.get("phoneSignConfig").isJsonObject) {
+                    val s = root.getAsJsonObject("phoneSignConfig")
+                    val sign = PhoneSignConfig(
+                        enabled = s.get("enabled")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: true,
+                        baseUrl = s.get("baseUrl")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty().ifEmpty { "https://sign.aptm.io.vn" },
+                        apiKey = s.get("apiKey")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+                    )
+                    PhoneSignPrefs.save(app, sign)
+                }
+
+                if (root.has("sheetConfigs") && root.get("sheetConfigs").isJsonObject) {
+                    val sheets = root.getAsJsonObject("sheetConfigs")
+                    for ((k, v) in sheets.entrySet()) {
+                        if (!v.isJsonObject) continue
+                        val so = v.asJsonObject
+                        val cfg = GoogleSheetSyncConfig(
+                            sheetUrl = so.get("sheetUrl")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+                                .ifEmpty { GoogleSheetSyncConfig.DEFAULT_GOOGLE_SHEET_URL },
+                            defaultPassword = so.get("defaultPassword")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty(),
+                            onlyExisting = so.get("onlyExisting")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: true
+                        )
+                        PhoneSignPrefs.saveSheetConfig(app, cfg, k)
+                    }
+                }
+
+                val reloadedFin = PhoneSignPrefs.loadFinanceSettings(app)
+                val reloadedSign = PhoneSignPrefs.load(app)
+                val reloadedSheet = PhoneSignPrefs.loadSheetConfig(app, _uiState.value.selectedGroupFilter)
+                val msg = "Đã khôi phục $accCount TK, $repCount báo cáo ngày & toàn bộ cài đặt!"
+
+                withContext(Dispatchers.Main) {
+                    _uiState.update {
+                        it.copy(
+                            financeSettings = reloadedFin,
+                            phoneSignConfig = reloadedSign,
+                            googleSheetConfig = reloadedSheet,
+                            statusBanner = msg
+                        )
+                    }
+                    onResult(true, msg)
+                    refreshData()
+                }
+            } catch (e: Exception) {
+                val msg = "File sao lưu JSON không hợp lệ: ${e.localizedMessage ?: "Lỗi định dạng"}"
+                withContext(Dispatchers.Main) { onResult(false, msg) }
             }
         }
     }

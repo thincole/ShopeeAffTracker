@@ -11,6 +11,10 @@ final class MainViewModel: ObservableObject {
     @Published var selectedGroupFilter: String = AccountGroups.allFilter
     @Published var availableGroups: [String] = GroupPrefs.load()
     @Published var onlyDeadFilter: Bool = false
+    @Published var searchQuery: String = ""
+    @Published var sortOrder: AccountSortOrder = .default
+    @Published var isSelectionMode: Bool = false
+    @Published var selectedAccountIds: Set<Int64> = []
     @Published var summaryReport: SummaryCommissionReport? = nil
     @Published var accounts: [ShopeeAccount] = []
     @Published var filteredAccounts: [ShopeeAccount] = []
@@ -22,6 +26,8 @@ final class MainViewModel: ObservableObject {
     @Published var phoneSignConfig: PhoneSignConfig = PhoneSignPrefs.load()
     @Published var phoneSignTestStatus: String = ""
     @Published var financeSettings: FinanceSettingsConfig = FinanceSettingsPrefs.load()
+    @Published var isFetchingRates: Bool = false
+    @Published var rateFetchStatus: String = ""
     @Published var googleSheetConfig: GoogleSheetSyncConfig = GoogleSheetPrefs.load()
     @Published var isSyncingSheet: Bool = false
     @Published var sheetSyncStatus: String = ""
@@ -45,6 +51,9 @@ final class MainViewModel: ObservableObject {
     @Published var isShowingFileImporter: Bool = false
     @Published var isShowingFileExporter: Bool = false
     @Published var exportDocument: ShopeeAccountsTextDocument = ShopeeAccountsTextDocument()
+    @Published var isShowingBackupImporter: Bool = false
+    @Published var isShowingBackupExporter: Bool = false
+    @Published var backupDocument: ShopeeBackupJsonDocument = ShopeeBackupJsonDocument()
 
     @Published var toastMessage: String? = nil
 
@@ -87,6 +96,7 @@ final class MainViewModel: ObservableObject {
     func setMarketFilter(_ region: ShopeeRegion) {
         selectedMarketFilter = region
         onlyDeadFilter = false
+        selectedAccountIds = []
         recomputeFilteredAccounts()
         refreshData()
     }
@@ -94,13 +104,75 @@ final class MainViewModel: ObservableObject {
     func setGroupFilter(_ group: String) {
         selectedGroupFilter = group
         onlyDeadFilter = false
+        selectedAccountIds = []
         googleSheetConfig = GoogleSheetPrefs.load(groupKey: group)
         recomputeFilteredAccounts()
         refreshData()
     }
 
+    func toggleSelectionMode() {
+        isSelectionMode.toggle()
+        selectedAccountIds = []
+    }
+
+    func toggleSelectAccount(_ accountId: Int64) {
+        if selectedAccountIds.contains(accountId) {
+            selectedAccountIds.remove(accountId)
+        } else {
+            selectedAccountIds.insert(accountId)
+        }
+    }
+
+    func selectAllDisplayed() {
+        selectedAccountIds = Set(displayedAccounts.map { $0.id })
+    }
+
+    func clearSelection() {
+        selectedAccountIds = []
+    }
+
+    func moveSelectedAccountsToGroup(_ targetGroup: String) {
+        let ids = selectedAccountIds
+        let cleanGrp = targetGroup.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? AccountGroups.defaultGroup
+            : targetGroup.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !ids.isEmpty else { return }
+
+        var saved = GroupPrefs.load()
+        if !saved.contains(cleanGrp) {
+            saved.append(cleanGrp)
+            GroupPrefs.save(saved)
+        }
+
+        Task {
+            let moved = await repository.moveAccountsToGroup(ids, targetGroup: cleanGrp)
+            isSelectionMode = false
+            selectedAccountIds = []
+            await loadAccounts()
+            statusBanner = "Đã chuyển \(moved) TK sang nhóm \"\(cleanGrp)\""
+            showToast("Đã chuyển \(moved) TK sang nhóm \"\(cleanGrp)\"")
+            await refreshDataAsync()
+        }
+    }
+
+    func deleteSelectedAccounts() {
+        let ids = selectedAccountIds
+        guard !ids.isEmpty else { return }
+        Task {
+            let deleted = await repository.deleteAccountsBatch(ids)
+            isSelectionMode = false
+            selectedAccountIds = []
+            await loadAccounts()
+            statusBanner = "Đã xóa \(deleted) tài khoản"
+            showToast("Đã xóa \(deleted) tài khoản")
+            await refreshDataAsync()
+        }
+    }
+
     var activeGroupForNewAccount: String {
-        selectedGroupFilter == AccountGroups.allFilter ? AccountGroups.defaultGroup : selectedGroupFilter
+        selectedGroupFilter == AccountGroups.allFilter
+            ? (availableGroups.first ?? AccountGroups.defaultGroup)
+            : selectedGroupFilter
     }
 
     var marketAccountsCount: Int {
@@ -148,6 +220,8 @@ final class MainViewModel: ObservableObject {
               newTrim != AccountGroups.allFilter, newTrim.lowercased() != "tất cả" else {
             return false
         }
+        let oldSheetCfg = GoogleSheetPrefs.load(groupKey: oldTrim)
+        GoogleSheetPrefs.save(oldSheetCfg, groupKey: newTrim)
         let mapped = availableGroups.map { $0 == oldTrim ? newTrim : $0 }
         GroupPrefs.save(mapped)
         let wasSelected = (selectedGroupFilter == oldTrim)
@@ -163,15 +237,15 @@ final class MainViewModel: ObservableObject {
 
     func deleteGroup(_ groupName: String) {
         let trimmed = groupName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed != AccountGroups.defaultGroup else { return }
-        let updated = availableGroups.filter { $0 != trimmed }
-        GroupPrefs.save(updated)
+        let remaining = availableGroups.filter { $0 != trimmed }
+        guard !trimmed.isEmpty, let fallback = remaining.first else { return }
+        GroupPrefs.save(remaining)
         let wasSelected = (selectedGroupFilter == trimmed)
         if wasSelected { selectedGroupFilter = AccountGroups.allFilter }
         Task {
-            await repository.deleteGroupMoveToDefault(trimmed)
+            await repository.deleteGroupMoveToTarget(trimmed, fallbackGroup: fallback)
             await loadAccounts()
-            statusBanner = "Đã xóa nhóm \"\(trimmed)\" (chuyển TK về Mặc định)"
+            statusBanner = "Đã xóa nhóm \"\(trimmed)\" (chuyển TK về \"\(fallback)\")"
             if wasSelected { await refreshDataAsync() }
         }
     }
@@ -247,6 +321,31 @@ final class MainViewModel: ObservableObject {
         FinanceSettingsPrefs.save(config)
         financeSettings = config
         showToast("Đã lưu cài đặt: Thực nhận \(config.formattedSharePercent) • 1₱=\(config.formattedRate(.ph))đ")
+    }
+
+    func fetchLiveExchangeRates() {
+        guard !isFetchingRates else { return }
+        isFetchingRates = true
+        rateFetchStatus = "Đang lấy tỷ giá hôm nay..."
+        Task {
+            let res = await repository.fetchLiveExchangeRates()
+            if res.success {
+                let updated = FinanceSettingsConfig(
+                    sharePercent: financeSettings.sharePercent,
+                    phRateVnd: res.phRateVnd,
+                    idRateVnd: res.idRateVnd,
+                    myRateVnd: res.myRateVnd
+                )
+                FinanceSettingsPrefs.save(updated)
+                financeSettings = updated
+                rateFetchStatus = res.message
+                showToast(res.message)
+            } else {
+                rateFetchStatus = res.message
+                showToast(res.message)
+            }
+            isFetchingRates = false
+        }
     }
 
     // MARK: - Google Sheet User/Pass Sync
@@ -549,11 +648,40 @@ final class MainViewModel: ObservableObject {
     }
 
     var displayedAccounts: [ShopeeAccount] {
-        guard onlyDeadFilter else { return filteredAccounts }
-        return filteredAccounts.filter { account in
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let filtered = filteredAccounts.filter { account in
             let statusText = detailForAccount(account.id)?.status ?? account.status
-            return statusText.contains("Die")
+            let isDead = statusText.contains("Die")
                 || account.cookieOrToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let passDead = !onlyDeadFilter || isDead
+            let passSearch = q.isEmpty
+                || account.name.lowercased().contains(q)
+                || account.loginUsername.lowercased().contains(q)
+            return passDead && passSearch
+        }
+
+        switch sortOrder {
+        case .default:
+            return filtered
+        case .commissionDesc:
+            return filtered.sorted {
+                (detailForAccount($0.id)?.totalCommission ?? 0) > (detailForAccount($1.id)?.totalCommission ?? 0)
+            }
+        case .ordersDesc:
+            return filtered.sorted {
+                (detailForAccount($0.id)?.orderCount ?? 0) > (detailForAccount($1.id)?.orderCount ?? 0)
+            }
+        case .dieFirst:
+            return filtered.sorted { a, b in
+                let stA = detailForAccount(a.id)?.status ?? a.status
+                let stB = detailForAccount(b.id)?.status ?? b.status
+                let deadA = stA.contains("Die") || a.cookieOrToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                let deadB = stB.contains("Die") || b.cookieOrToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                if deadA != deadB { return deadA }
+                return a.id < b.id
+            }
+        case .nameAsc:
+            return filtered.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         }
     }
 
@@ -869,6 +997,244 @@ final class MainViewModel: ObservableObject {
             showToast("Đã xuất thành công \(count) tài khoản ra file TXT!")
         case .failure(let error):
             showToast("Lỗi xuất file: \(error.localizedDescription)")
+        }
+    }
+
+    // MARK: - Full JSON Backup & Restore (#1 — cross-compatible Android <-> iOS)
+
+    func prepareFullBackupJson() {
+        Task {
+            let accountList = await repository.getAllAccounts()
+            let accById = Dictionary(uniqueKeysWithValues: accountList.map { ($0.id, $0) })
+            let reports = await repository.getAllDailyReports()
+            let savedGroups = GroupPrefs.load()
+            let fin = FinanceSettingsPrefs.load()
+            let sign = PhoneSignPrefs.load()
+
+            var sheetConfigsDict: [String: [String: Any]] = [:]
+            var allKeys = [AccountGroups.allFilter]
+            for g in savedGroups where !allKeys.contains(g) { allKeys.append(g) }
+            for k in allKeys {
+                let cfg = GoogleSheetPrefs.load(groupKey: k)
+                sheetConfigsDict[k] = [
+                    "sheetUrl": cfg.sheetUrl,
+                    "defaultPassword": cfg.defaultPassword,
+                    "onlyExisting": cfg.onlyExisting
+                ]
+            }
+
+            let accArray: [[String: Any]] = accountList.map { acc in
+                var d: [String: Any] = [
+                    "name": acc.name,
+                    "cookieOrToken": acc.cookieOrToken,
+                    "region": acc.region.rawValue,
+                    "groupName": acc.groupName.isEmpty ? AccountGroups.defaultGroup : acc.groupName,
+                    "loginUsername": acc.loginUsername,
+                    "loginPassword": acc.loginPassword,
+                    "status": acc.status
+                ]
+                if let vc = acc.videoCount { d["videoCount"] = vc }
+                return d
+            }
+
+            let repArray: [[String: Any]] = reports.compactMap { r in
+                guard let acc = accById[r.accountId] else { return nil }
+                return [
+                    "accountName": acc.name,
+                    "region": acc.region.rawValue,
+                    "groupName": acc.groupName.isEmpty ? AccountGroups.defaultGroup : acc.groupName,
+                    "reportDate": r.reportDate,
+                    "totalCommission": r.totalCommission,
+                    "clickCount": r.clickCount,
+                    "orderCount": r.orderCount,
+                    "itemsSold": r.itemsSold
+                ]
+            }
+
+            let root: [String: Any] = [
+                "version": 1,
+                "exportedAt": AppFormatters.makeDateFormatter("dd-MM-yyyy HH:mm").string(from: Date()),
+                "savedGroups": savedGroups,
+                "financeSettings": [
+                    "sharePercent": fin.sharePercent,
+                    "phRateVnd": fin.phRateVnd,
+                    "idRateVnd": fin.idRateVnd,
+                    "myRateVnd": fin.myRateVnd
+                ],
+                "phoneSignConfig": [
+                    "enabled": sign.enabled,
+                    "baseUrl": sign.baseUrl,
+                    "apiKey": sign.apiKey
+                ],
+                "sheetConfigs": sheetConfigsDict,
+                "accounts": accArray,
+                "dailyReports": repArray
+            ]
+
+            guard let data = try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted]),
+                  let jsonStr = String(data: data, encoding: .utf8) else {
+                showToast("Lỗi tạo file sao lưu JSON!")
+                return
+            }
+
+            backupDocument = ShopeeBackupJsonDocument(text: jsonStr)
+            isShowingBackupExporter = true
+        }
+    }
+
+    func handleBackupExportResult(_ result: Result<URL, Error>) {
+        switch result {
+        case .success:
+            let msg = "Đã sao lưu toàn bộ \(accounts.count) TK & cài đặt ra file JSON!"
+            statusBanner = msg
+            showToast(msg)
+        case .failure(let error):
+            showToast("Lỗi sao lưu JSON: \(error.localizedDescription)")
+        }
+    }
+
+    func handleBackupImportResult(_ result: Result<[URL], Error>) {
+        switch result {
+        case .success(let urls):
+            guard let url = urls.first else { return }
+            importFullBackupFromURL(url)
+        case .failure(let error):
+            showToast("Lỗi chọn file JSON: \(error.localizedDescription)")
+        }
+    }
+
+    private func importFullBackupFromURL(_ url: URL) {
+        Task {
+            let granted = url.startAccessingSecurityScopedResource()
+            defer { if granted { url.stopAccessingSecurityScopedResource() } }
+
+            do {
+                let data = try Data(contentsOf: url)
+                guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    showToast("File sao lưu JSON không hợp lệ!")
+                    return
+                }
+
+                var restoredGroups = GroupPrefs.load()
+                if let gArr = root["savedGroups"] as? [String] {
+                    for g in gArr {
+                        let t = g.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !t.isEmpty && t != AccountGroups.allFilter && !restoredGroups.contains(t) {
+                            restoredGroups.append(t)
+                        }
+                    }
+                }
+
+                var parsedAccounts: [ShopeeAccount] = []
+                if let aArr = root["accounts"] as? [[String: Any]] {
+                    for o in aArr {
+                        let name = (o["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        guard !name.isEmpty else { continue }
+                        let regCode = ((o["region"] as? String) ?? "VN").uppercased()
+                        let region = ShopeeRegion(rawValue: regCode) ?? .vn
+                        let rawGrp = (o["groupName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        let grp = rawGrp.isEmpty ? AccountGroups.defaultGroup : rawGrp
+                        if !restoredGroups.contains(grp) { restoredGroups.append(grp) }
+                        let vc = (o["videoCount"] as? Int) ?? (o["videoCount"] as? NSNumber)?.intValue
+                        parsedAccounts.append(
+                            ShopeeAccount(
+                                name: name,
+                                cookieOrToken: (o["cookieOrToken"] as? String) ?? "",
+                                region: region,
+                                groupName: grp,
+                                loginUsername: (o["loginUsername"] as? String) ?? "",
+                                loginPassword: (o["loginPassword"] as? String) ?? "",
+                                status: ((o["status"] as? String)?.isEmpty == false ? (o["status"] as! String) : "Hoạt động"),
+                                videoCount: vc
+                            )
+                        )
+                    }
+                }
+
+                GroupPrefs.save(restoredGroups)
+                let accCount = parsedAccounts.isEmpty ? 0 : await repository.addAccountsBatch(parsedAccounts)
+
+                let allNow = await repository.getAllAccounts()
+                var idByKey: [String: Int64] = [:]
+                for a in allNow {
+                    let grp = a.groupName.isEmpty ? AccountGroups.defaultGroup : a.groupName
+                    idByKey["\(a.name)|\(a.region.rawValue)|\(grp)"] = a.id
+                }
+
+                var toSaveReports: [DailyReportRecord] = []
+                if let rArr = root["dailyReports"] as? [[String: Any]] {
+                    for o in rArr {
+                        let aName = (o["accountName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        let regCode = ((o["region"] as? String) ?? "VN").uppercased()
+                        let rawGrp = (o["groupName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        let grp = rawGrp.isEmpty ? AccountGroups.defaultGroup : rawGrp
+                        let rDate = (o["reportDate"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        guard !rDate.isEmpty, let accId = idByKey["\(aName)|\(regCode)|\(grp)"] else { continue }
+                        let comm = (o["totalCommission"] as? Int64) ?? (o["totalCommission"] as? NSNumber)?.int64Value ?? 0
+                        let clicks = (o["clickCount"] as? Int) ?? (o["clickCount"] as? NSNumber)?.intValue ?? 0
+                        let orders = (o["orderCount"] as? Int) ?? (o["orderCount"] as? NSNumber)?.intValue ?? 0
+                        let items = (o["itemsSold"] as? Int) ?? (o["itemsSold"] as? NSNumber)?.intValue ?? 0
+                        toSaveReports.append(
+                            DailyReportRecord(
+                                accountId: accId,
+                                reportDate: rDate,
+                                totalCommission: comm,
+                                clickCount: clicks,
+                                orderCount: orders,
+                                itemsSold: items
+                            )
+                        )
+                    }
+                }
+                let repCount = await repository.saveDailyReportsBatch(toSaveReports)
+
+                if let f = root["financeSettings"] as? [String: Any] {
+                    func num(_ k: String, _ def: Double) -> Double {
+                        let v = (f[k] as? Double) ?? (f[k] as? NSNumber)?.doubleValue ?? 0
+                        return v > 0 ? v : def
+                    }
+                    let fin = FinanceSettingsConfig(
+                        sharePercent: min(max(num("sharePercent", 63.0), 0.1), 100.0),
+                        phRateVnd: num("phRateVnd", 446.0),
+                        idRateVnd: num("idRateVnd", 1.56),
+                        myRateVnd: num("myRateVnd", 6918.0)
+                    )
+                    FinanceSettingsPrefs.save(fin)
+                    financeSettings = fin
+                }
+
+                if let s = root["phoneSignConfig"] as? [String: Any] {
+                    let base = ((s["baseUrl"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let sign = PhoneSignConfig(
+                        enabled: (s["enabled"] as? Bool) ?? true,
+                        baseUrl: base.isEmpty ? "https://sign.aptm.io.vn" : base,
+                        apiKey: ((s["apiKey"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    )
+                    PhoneSignPrefs.save(sign)
+                    phoneSignConfig = sign
+                }
+
+                if let sheets = root["sheetConfigs"] as? [String: [String: Any]] {
+                    for (k, so) in sheets {
+                        let u = ((so["sheetUrl"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        let cfg = GoogleSheetSyncConfig(
+                            sheetUrl: u.isEmpty ? GoogleSheetSyncConfig.defaultSheetUrl : u,
+                            defaultPassword: ((so["defaultPassword"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+                            onlyExisting: (so["onlyExisting"] as? Bool) ?? true
+                        )
+                        GoogleSheetPrefs.save(cfg, groupKey: k)
+                    }
+                    googleSheetConfig = GoogleSheetPrefs.load(groupKey: selectedGroupFilter)
+                }
+
+                await loadAccounts()
+                let msg = "Đã khôi phục \(accCount) TK, \(repCount) báo cáo ngày & toàn bộ cài đặt!"
+                statusBanner = msg
+                showToast(msg)
+                await refreshDataAsync()
+            } catch {
+                showToast("Lỗi khôi phục JSON: \(error.localizedDescription)")
+            }
         }
     }
 

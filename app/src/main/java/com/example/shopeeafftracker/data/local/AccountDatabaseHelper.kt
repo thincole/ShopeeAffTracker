@@ -262,6 +262,9 @@ class AccountDatabaseHelper(context: Context) :
                     put(COLUMN_AUTH_TYPE, account.authType.name)
                     put(COLUMN_STATUS, account.status)
                     put(COLUMN_LAST_UPDATED, account.lastUpdated)
+                    if (account.videoCount != null) {
+                        put(COLUMN_VIDEO_COUNT, account.videoCount)
+                    }
                 }
 
                 if (existingId != null) {
@@ -315,10 +318,53 @@ class AccountDatabaseHelper(context: Context) :
         )
     }
 
-    fun deleteGroupMoveToDefault(groupName: String): Int {
+    fun deleteGroupMoveToTarget(groupName: String, fallbackGroup: String): Int {
         val trimmed = groupName.trim()
-        if (trimmed.isEmpty() || trimmed == AccountGroups.DEFAULT_GROUP) return 0
-        return renameGroup(trimmed, AccountGroups.DEFAULT_GROUP)
+        val target = fallbackGroup.trim().ifEmpty { AccountGroups.DEFAULT_GROUP }
+        if (trimmed.isEmpty() || trimmed == target) return 0
+        return renameGroup(trimmed, target)
+    }
+
+    fun moveAccountsToGroup(accountIds: Collection<Long>, targetGroup: String): Int {
+        if (accountIds.isEmpty()) return 0
+        val cleanGroup = targetGroup.trim().ifEmpty { AccountGroups.DEFAULT_GROUP }
+        val db = writableDatabase
+        var moved = 0
+        db.beginTransaction()
+        try {
+            val values = ContentValues().apply {
+                put(COLUMN_GROUP_NAME, cleanGroup)
+            }
+            for (id in accountIds) {
+                moved += db.update(TABLE_ACCOUNTS, values, "$COLUMN_ID = ?", arrayOf(id.toString()))
+            }
+            db.setTransactionSuccessful()
+        } catch (e: Exception) {
+            e.printStackTrace()
+        } finally {
+            db.endTransaction()
+        }
+        return moved
+    }
+
+    fun deleteAccountsBatch(accountIds: Collection<Long>): Int {
+        if (accountIds.isEmpty()) return 0
+        val db = writableDatabase
+        var deleted = 0
+        db.beginTransaction()
+        try {
+            for (id in accountIds) {
+                val idStr = id.toString()
+                deleted += db.delete(TABLE_ACCOUNTS, "$COLUMN_ID = ?", arrayOf(idStr))
+                db.delete(TABLE_DAILY_REPORTS, "$COLUMN_R_ACCOUNT_ID = ?", arrayOf(idStr))
+            }
+            db.setTransactionSuccessful()
+        } catch (e: Exception) {
+            e.printStackTrace()
+        } finally {
+            db.endTransaction()
+        }
+        return deleted
     }
 
     fun updateAccountCookie(accountId: Long, newCookie: String) {
@@ -411,6 +457,65 @@ class AccountDatabaseHelper(context: Context) :
             put(COLUMN_R_ITEMS_SOLD, itemsSold)
         }
         db.insertWithOnConflict(TABLE_DAILY_REPORTS, null, values, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    data class StoredDailyReport(
+        val accountId: Long,
+        val reportDate: String,
+        val totalCommission: Long,
+        val clickCount: Int,
+        val orderCount: Int,
+        val itemsSold: Int
+    )
+
+    fun getAllDailyReports(): List<StoredDailyReport> {
+        val list = ArrayList<StoredDailyReport>()
+        val db = readableDatabase
+        val cursor = db.rawQuery("SELECT * FROM $TABLE_DAILY_REPORTS", null)
+        if (cursor.moveToFirst()) {
+            do {
+                list.add(
+                    StoredDailyReport(
+                        accountId = cursor.getLong(cursor.getColumnIndexOrThrow(COLUMN_R_ACCOUNT_ID)),
+                        reportDate = cursor.getString(cursor.getColumnIndexOrThrow(COLUMN_R_DATE)) ?: "",
+                        totalCommission = cursor.getLong(cursor.getColumnIndexOrThrow(COLUMN_R_COMMISSION)),
+                        clickCount = cursor.getInt(cursor.getColumnIndexOrThrow(COLUMN_R_CLICKS)),
+                        orderCount = cursor.getInt(cursor.getColumnIndexOrThrow(COLUMN_R_ORDERS)),
+                        itemsSold = cursor.getInt(cursor.getColumnIndexOrThrow(COLUMN_R_ITEMS_SOLD))
+                    )
+                )
+            } while (cursor.moveToNext())
+        }
+        cursor.close()
+        return list
+    }
+
+    fun saveDailyReportsBatch(reports: List<StoredDailyReport>): Int {
+        if (reports.isEmpty()) return 0
+        val db = writableDatabase
+        var saved = 0
+        db.beginTransaction()
+        try {
+            for (r in reports) {
+                if (r.reportDate.isBlank()) continue
+                val values = ContentValues().apply {
+                    put(COLUMN_R_ACCOUNT_ID, r.accountId)
+                    put(COLUMN_R_DATE, r.reportDate)
+                    put(COLUMN_R_COMMISSION, r.totalCommission)
+                    put(COLUMN_R_CLICKS, r.clickCount)
+                    put(COLUMN_R_ORDERS, r.orderCount)
+                    put(COLUMN_R_ITEMS_SOLD, r.itemsSold)
+                }
+                db.insertWithOnConflict(TABLE_DAILY_REPORTS, null, values, SQLiteDatabase.CONFLICT_REPLACE)
+                saved++
+            }
+            db.setTransactionSuccessful()
+        } catch (e: Exception) {
+            e.printStackTrace()
+        } finally {
+            db.endTransaction()
+        }
+        return saved
     }
 
     fun updateDailyReportClicks(accountId: Long, reportDate: String, clicks: Int) {

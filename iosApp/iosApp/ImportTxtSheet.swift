@@ -21,14 +21,14 @@ struct ImportTxtSheet: View {
     @State private var onlyExisting: Bool
 
     private var concreteGroups: [String] {
-        var list: [String] = [AccountGroups.defaultGroup]
+        var list: [String] = []
         for g in availableGroups {
             let trimmed = g.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty && trimmed != AccountGroups.allFilter && !list.contains(trimmed) {
                 list.append(trimmed)
             }
         }
-        return list
+        return list.isEmpty ? [AccountGroups.defaultGroup] : list
     }
 
     init(
@@ -54,7 +54,8 @@ struct ImportTxtSheet: View {
         self.onConfirmSelectFile = onConfirmSelectFile
         self.onSyncGoogleSheet = onSyncGoogleSheet
         _selectedRegion = State(initialValue: initialRegion)
-        let defaultTxtGrp = (initialGroupFilter == AccountGroups.allFilter) ? AccountGroups.defaultGroup : initialGroupFilter
+        let firstGrp = availableGroups.first(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0 != AccountGroups.allFilter }) ?? AccountGroups.defaultGroup
+        let defaultTxtGrp = (initialGroupFilter == AccountGroups.allFilter) ? firstGrp : initialGroupFilter
         _selectedTxtGroup = State(initialValue: defaultTxtGrp)
         _selectedSheetGroup = State(initialValue: initialGroupFilter)
         _sheetUrl = State(initialValue: initialSheetConfig.sheetUrl)
@@ -193,6 +194,38 @@ struct ImportTxtSheet: View {
                 RoundedRectangle(cornerRadius: 10)
                     .stroke(Color.gray.opacity(0.22), lineWidth: 1)
             )
+
+            if !onlyExisting {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Thị trường thêm mới từ Sheet:")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(AppTheme.textPrimaryDark)
+
+                    Menu {
+                        ForEach(ShopeeRegion.allCases) { regionOption in
+                            Button(regionOption.displayName) {
+                                selectedRegion = regionOption
+                            }
+                        }
+                    } label: {
+                        HStack {
+                            Text(selectedRegion.displayName)
+                                .foregroundColor(AppTheme.textPrimaryDark)
+                            Spacer()
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(AppTheme.textSecondaryGray)
+                        }
+                        .padding(12)
+                        .background(Color.white)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10)
+                                .stroke(Color.gray.opacity(0.35), lineWidth: 1)
+                        )
+                    }
+                    .disabled(isSyncingSheet)
+                }
+            }
 
             if !sheetSyncStatus.isEmpty {
                 Text(sheetSyncStatus)

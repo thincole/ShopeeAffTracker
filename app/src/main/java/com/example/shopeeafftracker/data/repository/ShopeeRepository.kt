@@ -4,6 +4,7 @@ import com.example.shopeeafftracker.data.local.AccountDatabaseHelper
 import com.example.shopeeafftracker.data.model.AccountCommissionDetail
 import com.example.shopeeafftracker.data.model.AccountGroups
 import com.example.shopeeafftracker.data.model.GoogleSheetSyncResult
+import com.example.shopeeafftracker.data.model.LiveExchangeRateResult
 import com.example.shopeeafftracker.data.model.PhoneSignConfig
 import com.example.shopeeafftracker.data.model.ReportMode
 import com.example.shopeeafftracker.data.model.ShopeeAccount
@@ -79,6 +80,14 @@ class ShopeeRepository(
         dbHelper.saveDailyReport(accountId, reportDate, commission, clicks, orders)
     }
 
+    suspend fun getAllDailyReports(): List<AccountDatabaseHelper.StoredDailyReport> = withContext(Dispatchers.IO) {
+        dbHelper.getAllDailyReports()
+    }
+
+    suspend fun saveDailyReportsBatch(reports: List<AccountDatabaseHelper.StoredDailyReport>): Int = withContext(Dispatchers.IO) {
+        dbHelper.saveDailyReportsBatch(reports)
+    }
+
     suspend fun deleteAccount(accountId: Long) = withContext(Dispatchers.IO) {
         dbHelper.deleteAccount(accountId)
         refreshAccountsList()
@@ -89,9 +98,25 @@ class ShopeeRepository(
         refreshAccountsList()
     }
 
-    suspend fun deleteGroupMoveToDefault(groupName: String) = withContext(Dispatchers.IO) {
-        dbHelper.deleteGroupMoveToDefault(groupName)
+    suspend fun deleteGroupMoveToTarget(groupName: String, fallbackGroup: String) = withContext(Dispatchers.IO) {
+        dbHelper.deleteGroupMoveToTarget(groupName, fallbackGroup)
         refreshAccountsList()
+    }
+
+    suspend fun moveAccountsToGroup(accountIds: Collection<Long>, targetGroup: String): Int = withContext(Dispatchers.IO) {
+        val count = dbHelper.moveAccountsToGroup(accountIds, targetGroup)
+        refreshAccountsList()
+        count
+    }
+
+    suspend fun deleteAccountsBatch(accountIds: Collection<Long>): Int = withContext(Dispatchers.IO) {
+        val count = dbHelper.deleteAccountsBatch(accountIds)
+        refreshAccountsList()
+        count
+    }
+
+    suspend fun fetchLiveExchangeRates(): LiveExchangeRateResult {
+        return apiService.fetchLiveExchangeRates()
     }
 
     suspend fun syncCredentialsFromGoogleSheet(
@@ -109,32 +134,69 @@ class ShopeeRepository(
             )
         }
 
-        fun stripRegionPrefix(raw: String): String {
-            val up = raw.trim().uppercase(Locale.US)
-            for (prefix in listOf("PH_", "MY_", "ID_", "VN_", "PH", "MY", "ID", "VN")) {
-                if (up.startsWith(prefix) && up.length > prefix.length) {
-                    val rest = up.substring(prefix.length).trimStart('_', '-', ' ')
-                    if (rest.length >= 2) return rest
+        // Normalize account label by stripping region prefixes/suffixes (PH/MY/ID/VN/M/P) & punctuation
+        fun extractCoreCode(raw: String): String {
+            var s = raw.trim().uppercase(Locale.US)
+                .replace("(", " ").replace(")", " ")
+                .replace("[", " ").replace("]", " ")
+                .trim()
+            val tokens = listOf("SHOPEE", "PH_", "MY_", "ID_", "VN_", "PH-", "MY-", "ID-", "VN-", "P_", "M_", "P-", "M-", "PH", "MY", "ID", "VN")
+            var changed = true
+            while (changed) {
+                changed = false
+                for (tok in tokens) {
+                    if (s.startsWith(tok) && s.length > tok.length) {
+                        s = s.substring(tok.length).trimStart('_', '-', ' ', '.')
+                        changed = true
+                    }
+                    if (s.endsWith(tok) && s.length > tok.length) {
+                        s = s.substring(0, s.length - tok.length).trimEnd('_', '-', ' ', '.')
+                        changed = true
+                    }
                 }
             }
-            return up
+            if (s.length >= 3 && (s[0] == 'M' || s[0] == 'P') && s[1].isDigit()) {
+                s = s.substring(1)
+            }
+            return s.trim('_', '-', ' ', '.')
         }
 
-        val byExactCode = HashMap<String, ShopeeApiService.SheetCredentialRow>()
-        val bySuffix = HashMap<String, ShopeeApiService.SheetCredentialRow>()
+        fun extractTrailingNumber(raw: String): String {
+            val match = Regex("(\\d{2,})\\D*$").find(raw.trim()) ?: return ""
+            val stripped = match.groupValues[1].trimStart('0')
+            return stripped.ifEmpty { "0" }
+        }
+
+        // Index per region so an empty MY cell in one row never shadows a filled MY cell
+        val byExactCode = HashMap<ShopeeRegion, HashMap<String, String>>()
+        val byCoreCode = HashMap<ShopeeRegion, HashMap<String, String>>()
+        val byNumKey = HashMap<ShopeeRegion, HashMap<String, String>>()
         val byUsername = HashMap<ShopeeRegion, HashMap<String, String>>()
+        val byCrossRowUser = HashMap<ShopeeRegion, HashMap<String, String>>()
+        val byAffId = HashMap<ShopeeRegion, HashMap<String, String>>()
 
         for (row in parsed.rows) {
             val normCode = row.code.trim().uppercase(Locale.US)
-            if (normCode.isNotEmpty()) {
-                byExactCode.putIfAbsent(normCode, row)
-                val suffix = stripRegionPrefix(normCode)
-                if (suffix.length >= 2) {
-                    bySuffix.putIfAbsent(suffix, row)
-                }
-            }
+            val core = extractCoreCode(normCode)
+            val numKey = extractTrailingNumber(normCode)
+
             for ((reg, user) in row.usersByRegion) {
+                if (normCode.isNotEmpty()) {
+                    byExactCode.getOrPut(reg) { HashMap() }.putIfAbsent(normCode, user)
+                }
+                if (core.length >= 2) {
+                    byCoreCode.getOrPut(reg) { HashMap() }.putIfAbsent(core, user)
+                }
+                if (numKey.length >= 2) {
+                    byNumKey.getOrPut(reg) { HashMap() }.putIfAbsent(numKey, user)
+                }
                 byUsername.getOrPut(reg) { HashMap() }[user.lowercase(Locale.US)] = user
+                for ((_, otherUser) in row.usersByRegion) {
+                    byCrossRowUser.getOrPut(reg) { HashMap() }.putIfAbsent(otherUser.lowercase(Locale.US), user)
+                }
+                row.affIdsByRegion[reg]?.let { affId ->
+                    byAffId.getOrPut(reg) { HashMap() }.putIfAbsent(affId, user)
+                }
             }
         }
 
@@ -150,25 +212,36 @@ class ShopeeRepository(
 
         val updates = ArrayList<Triple<Long, String, String>>()
         val matchedKeysForNew = HashSet<String>()
+        val matchedByRegion = LinkedHashMap<ShopeeRegion, Int>()
+        val unmatchedSamples = ArrayList<String>()
         var skipped = 0
 
         for (acc in scopedAccounts) {
             val normName = acc.name.trim().uppercase(Locale.US)
-            val suffix = stripRegionPrefix(normName)
+            val core = extractCoreCode(normName)
+            val numKey = extractTrailingNumber(normName)
+            val lowerName = acc.name.trim().lowercase(Locale.US)
+            val digitsOnly = acc.name.filter { it.isDigit() }
 
-            val matchedUser = byExactCode[normName]?.usersByRegion?.get(acc.region)
-                ?: bySuffix[suffix]?.usersByRegion?.get(acc.region)
-                ?: byUsername[acc.region]?.get(acc.name.trim().lowercase(Locale.US))
+            val matchedUser = byExactCode[acc.region]?.get(normName)
+                ?: byCoreCode[acc.region]?.get(core)
+                ?: byNumKey[acc.region]?.get(numKey)
+                ?: byUsername[acc.region]?.get(lowerName)
+                ?: byCrossRowUser[acc.region]?.get(lowerName)
+                ?: (if (digitsOnly.length >= 6) byAffId[acc.region]?.get(digitsOnly) else null)
 
             if (!matchedUser.isNullOrBlank()) {
                 updates.add(Triple(acc.id, matchedUser, parsed.defaultPassword))
+                matchedByRegion[acc.region] = (matchedByRegion[acc.region] ?: 0) + 1
                 if (acc.region == targetRegionForNew) {
                     matchedKeysForNew.add(normName)
-                    matchedKeysForNew.add(suffix)
+                    if (core.length >= 2) matchedKeysForNew.add(core)
+                    if (numKey.length >= 2) matchedKeysForNew.add(numKey)
                     matchedKeysForNew.add(matchedUser.lowercase(Locale.US))
                 }
             } else {
                 skipped++
+                if (unmatchedSamples.size < 3) unmatchedSamples.add("${acc.name}(${acc.region.code})")
             }
         }
 
@@ -179,18 +252,25 @@ class ShopeeRepository(
             val toInsert = ArrayList<ShopeeAccount>()
             for (row in parsed.rows) {
                 val user = row.usersByRegion[targetRegionForNew] ?: continue
-                val code = row.code.trim().ifEmpty { user }
-                val normCode = code.uppercase(Locale.US)
-                val suffix = stripRegionPrefix(normCode)
-                if (matchedKeysForNew.contains(normCode) ||
-                    matchedKeysForNew.contains(suffix) ||
+                val rawCode = row.code.trim().ifEmpty { user }
+                val normRaw = rawCode.uppercase(Locale.US)
+                val core = extractCoreCode(normRaw)
+                val numKey = extractTrailingNumber(normRaw)
+                if (matchedKeysForNew.contains(normRaw) ||
+                    (core.length >= 2 && matchedKeysForNew.contains(core)) ||
+                    (numKey.length >= 2 && matchedKeysForNew.contains(numKey)) ||
                     matchedKeysForNew.contains(user.lowercase(Locale.US))
                 ) {
                     continue
                 }
+                val displayCode = if (targetRegionForNew != ShopeeRegion.PH && normRaw.startsWith("PH")) {
+                    targetRegionForNew.code + rawCode.substring(2)
+                } else {
+                    rawCode
+                }
                 toInsert.add(
                     ShopeeAccount(
-                        name = code,
+                        name = displayCode,
                         cookieOrToken = "",
                         region = targetRegionForNew,
                         groupName = insertGroupName,
@@ -207,10 +287,18 @@ class ShopeeRepository(
         refreshAccountsList()
 
         val scopeLabel = if (filterBySpecificGroup) " [$targetGroupFilter]" else ""
+        val breakdown = matchedByRegion.entries.joinToString(", ") { "${it.value} ${it.key.code}" }
         val msg = buildString {
-            append("Đã nạp User/Pass$scopeLabel cho $updatedCount TK (pass: ${parsed.defaultPassword})")
-            if (insertedCount > 0) append(" • Thêm mới $insertedCount TK")
-            if (skipped > 0 && onlyExisting) append(" • Không khớp $skipped TK")
+            append("Đã nạp User/Pass$scopeLabel cho $updatedCount TK")
+            if (breakdown.isNotBlank()) append(" ($breakdown)")
+            append(" • pass: ${parsed.defaultPassword}")
+            if (insertedCount > 0) append(" • Thêm mới $insertedCount TK ${targetRegionForNew.code}")
+            if (skipped > 0 && onlyExisting) {
+                append(" • Không khớp $skipped TK")
+                if (updatedCount == 0 && unmatchedSamples.isNotEmpty()) {
+                    append(" (vd: ${unmatchedSamples.joinToString(", ")})")
+                }
+            }
         }
 
         GoogleSheetSyncResult(

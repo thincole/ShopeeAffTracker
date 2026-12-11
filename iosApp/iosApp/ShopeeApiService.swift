@@ -959,6 +959,55 @@ final class ShopeeApiService: @unchecked Sendable {
         }
     }
 
+    // MARK: - Live Exchange Rate Fetch (PHP / IDR / MYR -> VND)
+
+    func fetchLiveExchangeRates() async -> LiveExchangeRateResult {
+        let urls = [
+            "https://open.er-api.com/v6/latest/VND",
+            "https://api.exchangerate-api.com/v4/latest/VND"
+        ]
+        for urlStr in urls {
+            guard let url = URL(string: urlStr) else { continue }
+            var req = URLRequest(url: url)
+            req.httpMethod = "GET"
+            req.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+
+            do {
+                let (data, resp) = try await sheetSession.data(for: req)
+                guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                      let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let rates = root["rates"] as? [String: Any] else {
+                    continue
+                }
+                let phpPerVnd = (rates["PHP"] as? Double) ?? (rates["PHP"] as? NSNumber)?.doubleValue ?? 0
+                let idrPerVnd = (rates["IDR"] as? Double) ?? (rates["IDR"] as? NSNumber)?.doubleValue ?? 0
+                let myrPerVnd = (rates["MYR"] as? Double) ?? (rates["MYR"] as? NSNumber)?.doubleValue ?? 0
+                if phpPerVnd > 0 && idrPerVnd > 0 && myrPerVnd > 0 {
+                    // Apply +10% street/real-world markup over published interbank FX rate
+                    let markup = 1.10
+                    let phVnd = ((1.0 / phpPerVnd) * markup).rounded()
+                    let idVnd = (((1.0 / idrPerVnd) * markup) * 100.0).rounded() / 100.0
+                    let myVnd = ((1.0 / myrPerVnd) * markup).rounded()
+                    return LiveExchangeRateResult(
+                        success: true,
+                        phRateVnd: phVnd,
+                        idRateVnd: idVnd,
+                        myRateVnd: myVnd,
+                        message: "Tỷ giá hôm nay (+10%): 1₱=\(Int(phVnd))đ • 1Rp=\(idVnd)đ • 1RM=\(Int(myVnd))đ"
+                    )
+                }
+            } catch {}
+        }
+        return LiveExchangeRateResult(
+            success: false,
+            phRateVnd: 0,
+            idRateVnd: 0,
+            myRateVnd: 0,
+            message: "Không lấy được tỷ giá online — kiểm tra mạng rồi thử lại"
+        )
+    }
+
     // MARK: - Google Sheet CSV Credential Fetch & Parser
 
     func fetchGoogleSheetCredentials(
@@ -1024,6 +1073,10 @@ final class ShopeeApiService: @unchecked Sendable {
             let myCol = header.firstIndex(of: "MY") ?? 8
             let idCol = header.firstIndex(of: "ID") ?? 11
             let vnCol = header.firstIndex(of: "VN") ?? 15
+            let phAffCol = header.firstIndex(where: { $0 == "ID AFFILIATE" || $0 == "ID AFF PH" }) ?? (phCol + 1)
+            let myAffCol = header.firstIndex(of: "ID AFF MY") ?? (myCol + 1)
+            let idAffCol = header.firstIndex(of: "ID AFF ID") ?? (idCol + 1)
+            let vnAffCol = header.firstIndex(of: "ID AFF VN") ?? (vnCol + 1)
             let passCol = header.firstIndex(where: {
                 $0.contains("TK SHOPEE") || $0 == "PASS" || $0 == "PASSWORD" || $0 == "MẬT KHẨU"
             }) ?? 3
@@ -1046,22 +1099,30 @@ final class ShopeeApiService: @unchecked Sendable {
                 let row = rows[rIdx]
                 let code = (row.count > codeCol) ? row[codeCol].trimmingCharacters(in: .whitespacesAndNewlines) : ""
                 var regionMap: [ShopeeRegion: String] = [:]
+                var affIdMap: [ShopeeRegion: String] = [:]
 
-                func putIfValid(_ region: ShopeeRegion, _ colIdx: Int) {
-                    guard row.count > colIdx else { return }
-                    let v = row[colIdx].trimmingCharacters(in: .whitespacesAndNewlines)
-                    if isValidShopeeUsername(v) {
-                        regionMap[region] = v
+                func putIfValid(_ region: ShopeeRegion, _ colIdx: Int, _ affColIdx: Int) {
+                    if row.count > colIdx {
+                        let v = row[colIdx].trimmingCharacters(in: .whitespacesAndNewlines)
+                        if isValidShopeeUsername(v) {
+                            regionMap[region] = v
+                        }
+                    }
+                    if row.count > affColIdx {
+                        let aff = row[affColIdx].trimmingCharacters(in: .whitespacesAndNewlines)
+                        if aff.count >= 6 && aff.allSatisfy({ $0.isNumber }) {
+                            affIdMap[region] = aff
+                        }
                     }
                 }
 
-                putIfValid(.ph, phCol)
-                putIfValid(.my, myCol)
-                putIfValid(.indonesia, idCol)
-                putIfValid(.vn, vnCol)
+                putIfValid(.ph, phCol, phAffCol)
+                putIfValid(.my, myCol, myAffCol)
+                putIfValid(.indonesia, idCol, idAffCol)
+                putIfValid(.vn, vnCol, vnAffCol)
 
                 if !code.isEmpty || !regionMap.isEmpty {
-                    parsedRows.append(SheetCredentialRow(code: code, usersByRegion: regionMap))
+                    parsedRows.append(SheetCredentialRow(code: code, usersByRegion: regionMap, affIdsByRegion: affIdMap))
                 }
             }
 

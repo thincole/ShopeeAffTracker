@@ -100,7 +100,7 @@ object PhoneSignPrefs {
             .map { it.trim() }
             .filter { it.isNotEmpty() && it != AccountGroups.ALL_FILTER }
             .distinct()
-        return if (list.contains(AccountGroups.DEFAULT_GROUP)) list else listOf(AccountGroups.DEFAULT_GROUP) + list
+        return list.ifEmpty { listOf(AccountGroups.DEFAULT_GROUP) }
     }
 
     fun saveSavedGroups(context: Context, groups: List<String>) {
@@ -108,9 +108,9 @@ object PhoneSignPrefs {
         val cleaned = groups.map { it.trim() }
             .filter { it.isNotEmpty() && it != AccountGroups.ALL_FILTER }
             .distinct()
-        val withDefault = if (cleaned.contains(AccountGroups.DEFAULT_GROUP)) cleaned else listOf(AccountGroups.DEFAULT_GROUP) + cleaned
+            .ifEmpty { listOf(AccountGroups.DEFAULT_GROUP) }
         prefs.edit()
-            .putString(KEY_SAVED_GROUPS, withDefault.joinToString("\n"))
+            .putString(KEY_SAVED_GROUPS, cleaned.joinToString("\n"))
             .apply()
     }
 
@@ -122,9 +122,9 @@ object PhoneSignPrefs {
         }
         return FinanceSettingsConfig(
             sharePercent = readDouble(KEY_FIN_SHARE, 63.0).coerceIn(0.1, 100.0),
-            phRateVnd = readDouble(KEY_FIN_PH_RATE, 440.0),
-            idRateVnd = readDouble(KEY_FIN_ID_RATE, 1.6),
-            myRateVnd = readDouble(KEY_FIN_MY_RATE, 5800.0)
+            phRateVnd = readDouble(KEY_FIN_PH_RATE, 446.0),
+            idRateVnd = readDouble(KEY_FIN_ID_RATE, 1.56),
+            myRateVnd = readDouble(KEY_FIN_MY_RATE, 6918.0)
         )
     }
 

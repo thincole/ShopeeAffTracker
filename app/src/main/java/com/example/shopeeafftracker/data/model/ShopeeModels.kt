@@ -25,6 +25,22 @@ object AccountGroups {
     const val DEFAULT_GROUP = "Mặc định"
 }
 
+enum class AccountSortOrder(val label: String) {
+    DEFAULT("Mặc định"),
+    COMMISSION_DESC("Hoa hồng ↓"),
+    ORDERS_DESC("Đơn ↓"),
+    DIE_FIRST("Die lên đầu"),
+    NAME_ASC("Tên A→Z")
+}
+
+data class LiveExchangeRateResult(
+    val success: Boolean,
+    val phRateVnd: Double = 0.0,
+    val idRateVnd: Double = 0.0,
+    val myRateVnd: Double = 0.0,
+    val message: String = ""
+)
+
 data class ShopeeAccount(
     val id: Long = 0,
     val name: String,
@@ -81,9 +97,9 @@ data class GoogleSheetSyncResult(
 
 data class FinanceSettingsConfig(
     val sharePercent: Double = 63.0,
-    val phRateVnd: Double = 440.0,
-    val idRateVnd: Double = 1.6,
-    val myRateVnd: Double = 5800.0
+    val phRateVnd: Double = 446.0,
+    val idRateVnd: Double = 1.56,
+    val myRateVnd: Double = 6918.0
 ) {
     fun rateFor(region: ShopeeRegion): Double = when (region) {
         ShopeeRegion.VN -> 1.0

@@ -178,6 +178,25 @@ enum AccountGroups {
     static let defaultGroup = "Mặc định"
 }
 
+enum AccountSortOrder: String, CaseIterable, Identifiable {
+    case `default` = "Mặc định"
+    case commissionDesc = "Hoa hồng ↓"
+    case ordersDesc = "Đơn ↓"
+    case dieFirst = "Die lên đầu"
+    case nameAsc = "Tên A→Z"
+
+    var id: String { rawValue }
+    var label: String { rawValue }
+}
+
+struct LiveExchangeRateResult {
+    let success: Bool
+    let phRateVnd: Double
+    let idRateVnd: Double
+    let myRateVnd: Double
+    let message: String
+}
+
 enum GroupPrefs {
     private static let keySavedGroups = "saved_account_groups_v1"
 
@@ -192,10 +211,7 @@ enum GroupPrefs {
                 list.append(trimmed)
             }
         }
-        if !seen.contains(AccountGroups.defaultGroup) {
-            list.insert(AccountGroups.defaultGroup, at: 0)
-        }
-        return list
+        return list.isEmpty ? [AccountGroups.defaultGroup] : list
     }
 
     static func save(_ groups: [String]) {
@@ -208,9 +224,7 @@ enum GroupPrefs {
                 cleaned.append(trimmed)
             }
         }
-        if !seen.contains(AccountGroups.defaultGroup) {
-            cleaned.insert(AccountGroups.defaultGroup, at: 0)
-        }
+        if cleaned.isEmpty { cleaned = [AccountGroups.defaultGroup] }
         UserDefaults.standard.set(cleaned.joined(separator: "\n"), forKey: keySavedGroups)
     }
 }
@@ -293,6 +307,7 @@ struct GoogleSheetSyncResult {
 struct SheetCredentialRow {
     let code: String
     let usersByRegion: [ShopeeRegion: String]
+    let affIdsByRegion: [ShopeeRegion: String]
 }
 
 struct SheetCredentialParseResult {
@@ -304,9 +319,9 @@ struct SheetCredentialParseResult {
 
 struct FinanceSettingsConfig: Equatable {
     var sharePercent: Double = 63.0
-    var phRateVnd: Double = 440.0
-    var idRateVnd: Double = 1.6
-    var myRateVnd: Double = 5800.0
+    var phRateVnd: Double = 446.0
+    var idRateVnd: Double = 1.56
+    var myRateVnd: Double = 6918.0
 
     func rateFor(_ region: ShopeeRegion) -> Double {
         switch region {
@@ -364,9 +379,9 @@ enum FinanceSettingsPrefs {
         let share = min(max(readDouble(keyShare, default: 63.0), 0.1), 100.0)
         return FinanceSettingsConfig(
             sharePercent: share,
-            phRateVnd: readDouble(keyPh, default: 440.0),
-            idRateVnd: readDouble(keyId, default: 1.6),
-            myRateVnd: readDouble(keyMy, default: 5800.0)
+            phRateVnd: readDouble(keyPh, default: 446.0),
+            idRateVnd: readDouble(keyId, default: 1.56),
+            myRateVnd: readDouble(keyMy, default: 6918.0)
         )
     }
 
@@ -543,6 +558,30 @@ struct ShopeeAccountsTextDocument: FileDocument {
             text = content
         } else {
             text = ""
+        }
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        let data = Data(text.utf8)
+        return FileWrapper(regularFileWithContents: data)
+    }
+}
+
+struct ShopeeBackupJsonDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.json, .plainText] }
+
+    var text: String
+
+    init(text: String = "{}") {
+        self.text = text
+    }
+
+    init(configuration: ReadConfiguration) throws {
+        if let data = configuration.file.regularFileContents,
+           let content = String(data: data, encoding: .utf8) {
+            text = content
+        } else {
+            text = "{}"
         }
     }
 

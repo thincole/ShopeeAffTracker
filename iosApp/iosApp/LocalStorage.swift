@@ -150,10 +150,35 @@ actor LocalStorage {
         return changed
     }
 
-    func deleteGroupMoveToDefault(_ groupName: String) -> Int {
+    func deleteGroupMoveToTarget(_ groupName: String, fallbackGroup: String) -> Int {
         let trimmed = groupName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed != AccountGroups.defaultGroup else { return 0 }
-        return renameGroup(oldName: trimmed, newName: AccountGroups.defaultGroup)
+        let target = normalizedGroup(fallbackGroup)
+        guard !trimmed.isEmpty, trimmed != target else { return 0 }
+        return renameGroup(oldName: trimmed, newName: target)
+    }
+
+    func moveAccountsToGroup(_ accountIds: Set<Int64>, targetGroup: String) -> Int {
+        guard !accountIds.isEmpty else { return 0 }
+        let cleanGroup = normalizedGroup(targetGroup)
+        var moved = 0
+        for idx in store.accounts.indices {
+            if accountIds.contains(store.accounts[idx].id) {
+                store.accounts[idx].groupName = cleanGroup
+                moved += 1
+            }
+        }
+        if moved > 0 { persist() }
+        return moved
+    }
+
+    func deleteAccountsBatch(_ accountIds: Set<Int64>) -> Int {
+        guard !accountIds.isEmpty else { return 0 }
+        let before = store.accounts.count
+        store.accounts.removeAll { accountIds.contains($0.id) }
+        let deleted = before - store.accounts.count
+        store.dailyReports = store.dailyReports.filter { !accountIds.contains($0.value.accountId) }
+        if deleted > 0 { persist() }
+        return deleted
     }
 
     func updateAccountCookie(accountId: Int64, newCookie: String) {
@@ -242,6 +267,23 @@ actor LocalStorage {
             itemsSold: itemsSold
         )
         persist()
+    }
+
+    func getAllDailyReports() -> [DailyReportRecord] {
+        return Array(store.dailyReports.values)
+    }
+
+    func saveDailyReportsBatch(_ records: [DailyReportRecord]) -> Int {
+        guard !records.isEmpty else { return 0 }
+        var saved = 0
+        for rec in records {
+            guard !rec.reportDate.isEmpty else { continue }
+            let key = reportKey(accountId: rec.accountId, reportDate: rec.reportDate)
+            store.dailyReports[key] = rec
+            saved += 1
+        }
+        if saved > 0 { persist() }
+        return saved
     }
 
     func updateDailyReportClicks(accountId: Int64, reportDate: String, clicks: Int) {

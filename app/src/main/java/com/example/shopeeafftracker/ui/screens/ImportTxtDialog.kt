@@ -68,14 +68,15 @@ fun ImportTxtDialog(
     var regionDropdownExpanded by remember { mutableStateOf(false) }
 
     val concreteGroups = remember(availableGroups) {
-        (listOf(AccountGroups.DEFAULT_GROUP) + availableGroups)
+        availableGroups
             .map { it.trim() }
             .filter { it.isNotEmpty() && it != AccountGroups.ALL_FILTER }
             .distinct()
+            .ifEmpty { listOf(AccountGroups.DEFAULT_GROUP) }
     }
     var selectedTxtGroup by remember {
         mutableStateOf(
-            if (initialGroupFilter == AccountGroups.ALL_FILTER) AccountGroups.DEFAULT_GROUP
+            if (initialGroupFilter == AccountGroups.ALL_FILTER) concreteGroups.first()
             else initialGroupFilter
         )
     }
@@ -237,6 +238,45 @@ fun ImportTxtDialog(
                             enabled = !isSyncingSheet,
                             colors = SwitchDefaults.colors(checkedTrackColor = ShopeeOrange)
                         )
+                    }
+
+                    if (!onlyExisting) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "Thị trường thêm mới từ Sheet:",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        ExposedDropdownMenuBox(
+                            expanded = regionDropdownExpanded,
+                            onExpandedChange = { if (!isSyncingSheet) regionDropdownExpanded = !regionDropdownExpanded },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedTextField(
+                                value = selectedRegion.displayName,
+                                onValueChange = {},
+                                readOnly = true,
+                                enabled = !isSyncingSheet,
+                                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = regionDropdownExpanded) },
+                                modifier = Modifier.menuAnchor().fillMaxWidth(),
+                                colors = ExposedDropdownMenuDefaults.outlinedTextFieldColors()
+                            )
+                            ExposedDropdownMenu(
+                                expanded = regionDropdownExpanded,
+                                onDismissRequest = { regionDropdownExpanded = false }
+                            ) {
+                                ShopeeRegion.entries.forEach { regionOption ->
+                                    DropdownMenuItem(
+                                        text = { Text(regionOption.displayName) },
+                                        onClick = {
+                                            selectedRegion = regionOption
+                                            regionDropdownExpanded = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     if (sheetSyncStatus.isNotBlank()) {

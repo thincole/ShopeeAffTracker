@@ -68,10 +68,11 @@ fun AddAccountDialog(
     var selectedRegion by remember { mutableStateOf(existingAccount?.region ?: defaultRegion) }
     var regionDropdownExpanded by remember { mutableStateOf(false) }
     val groupChoices = remember(availableGroups, existingAccount, defaultGroup) {
-        (listOf(AccountGroups.DEFAULT_GROUP) + availableGroups + listOfNotNull(existingAccount?.groupName, defaultGroup))
+        (availableGroups + listOfNotNull(existingAccount?.groupName, defaultGroup))
             .map { it.trim() }
             .filter { it.isNotEmpty() && it != AccountGroups.ALL_FILTER }
             .distinct()
+            .ifEmpty { listOf(AccountGroups.DEFAULT_GROUP) }
     }
     var selectedGroup by remember {
         mutableStateOf(
