@@ -2,6 +2,7 @@ package com.example.shopeeafftracker.data.repository
 
 import com.example.shopeeafftracker.data.local.AccountDatabaseHelper
 import com.example.shopeeafftracker.data.model.AccountCommissionDetail
+import com.example.shopeeafftracker.data.model.AccountGroups
 import com.example.shopeeafftracker.data.model.GoogleSheetSyncResult
 import com.example.shopeeafftracker.data.model.PhoneSignConfig
 import com.example.shopeeafftracker.data.model.ReportMode
@@ -83,11 +84,22 @@ class ShopeeRepository(
         refreshAccountsList()
     }
 
+    suspend fun renameGroup(oldName: String, newName: String) = withContext(Dispatchers.IO) {
+        dbHelper.renameGroup(oldName, newName)
+        refreshAccountsList()
+    }
+
+    suspend fun deleteGroupMoveToDefault(groupName: String) = withContext(Dispatchers.IO) {
+        dbHelper.deleteGroupMoveToDefault(groupName)
+        refreshAccountsList()
+    }
+
     suspend fun syncCredentialsFromGoogleSheet(
         sheetUrl: String,
         passwordOverride: String = "",
         onlyExisting: Boolean = true,
-        targetRegionForNew: ShopeeRegion = ShopeeRegion.PH
+        targetRegionForNew: ShopeeRegion = ShopeeRegion.PH,
+        targetGroupFilter: String = AccountGroups.ALL_FILTER
     ): GoogleSheetSyncResult = withContext(Dispatchers.IO) {
         val parsed = apiService.fetchGoogleSheetCredentials(sheetUrl, passwordOverride)
         if (!parsed.success) {
@@ -126,12 +138,21 @@ class ShopeeRepository(
             }
         }
 
-        val existingAccounts = dbHelper.getAllAccounts()
+        val filterBySpecificGroup = targetGroupFilter.isNotBlank() && targetGroupFilter != AccountGroups.ALL_FILTER
+        val insertGroupName = if (filterBySpecificGroup) targetGroupFilter else AccountGroups.DEFAULT_GROUP
+
+        val allExisting = dbHelper.getAllAccounts()
+        val scopedAccounts = if (filterBySpecificGroup) {
+            allExisting.filter { it.groupName == targetGroupFilter }
+        } else {
+            allExisting
+        }
+
         val updates = ArrayList<Triple<Long, String, String>>()
         val matchedKeysForNew = HashSet<String>()
         var skipped = 0
 
-        for (acc in existingAccounts) {
+        for (acc in scopedAccounts) {
             val normName = acc.name.trim().uppercase(Locale.US)
             val suffix = stripRegionPrefix(normName)
 
@@ -172,6 +193,7 @@ class ShopeeRepository(
                         name = code,
                         cookieOrToken = "",
                         region = targetRegionForNew,
+                        groupName = insertGroupName,
                         loginUsername = user,
                         loginPassword = parsed.defaultPassword
                     )
@@ -184,8 +206,9 @@ class ShopeeRepository(
 
         refreshAccountsList()
 
+        val scopeLabel = if (filterBySpecificGroup) " [$targetGroupFilter]" else ""
         val msg = buildString {
-            append("Đã nạp User/Pass cho $updatedCount TK (pass: ${parsed.defaultPassword})")
+            append("Đã nạp User/Pass$scopeLabel cho $updatedCount TK (pass: ${parsed.defaultPassword})")
             if (insertedCount > 0) append(" • Thêm mới $insertedCount TK")
             if (skipped > 0 && onlyExisting) append(" • Không khớp $skipped TK")
         }
@@ -212,16 +235,30 @@ class ShopeeRepository(
         res
     }
 
+    private fun filterAccounts(
+        allAccounts: List<ShopeeAccount>,
+        marketFilter: ShopeeRegion?,
+        groupFilter: String?
+    ): List<ShopeeAccount> {
+        val byMarket = if (marketFilter != null) allAccounts.filter { it.region == marketFilter } else allAccounts
+        val grp = groupFilter?.trim().orEmpty()
+        return if (grp.isNotEmpty() && grp != AccountGroups.ALL_FILTER) {
+            byMarket.filter { it.groupName == grp }
+        } else {
+            byMarket
+        }
+    }
+
     /**
      * Load cached daily report immediately so UI shows last known numbers
      * instead of flashing 0 while live refresh runs.
      */
     suspend fun getCachedSummaryReport(
         reportDate: String,
-        marketFilter: ShopeeRegion? = null
+        marketFilter: ShopeeRegion? = null,
+        groupFilter: String? = null
     ): SummaryCommissionReport = withContext(Dispatchers.IO) {
-        val allAccounts = dbHelper.getAllAccounts()
-        val accounts = if (marketFilter != null) allAccounts.filter { it.region == marketFilter } else allAccounts
+        val accounts = filterAccounts(dbHelper.getAllAccounts(), marketFilter, groupFilter)
         val details = accounts.map { acc ->
             val stored = dbHelper.getDailyReport(acc.id, acc.name, reportDate)
             stored?.copy(
@@ -256,12 +293,12 @@ class ShopeeRepository(
         reportDate: String,
         mode: ReportMode,
         marketFilter: ShopeeRegion? = null,
+        groupFilter: String? = null,
         phoneSignConfig: PhoneSignConfig = PhoneSignConfig(),
         includeVideoCount: Boolean = false,
         onProgress: ((done: Int, total: Int, partial: SummaryCommissionReport) -> Unit)? = null
     ): SummaryCommissionReport = withContext(Dispatchers.IO) {
-        val allAccounts = dbHelper.getAllAccounts()
-        val accounts = if (marketFilter != null) allAccounts.filter { it.region == marketFilter } else allAccounts
+        val accounts = filterAccounts(dbHelper.getAllAccounts(), marketFilter, groupFilter)
         val totalCount = accounts.size
 
         // Pre-fill map with cached values so partial snapshots stay complete
@@ -369,10 +406,11 @@ class ShopeeRepository(
     suspend fun refreshMarketVideoAndClicks(
         reportDate: String,
         marketFilter: ShopeeRegion,
+        groupFilter: String? = null,
         phoneSignConfig: PhoneSignConfig = PhoneSignConfig(),
         onProgress: ((done: Int, total: Int) -> Unit)? = null
     ): Pair<Int, Int> = withContext(Dispatchers.IO) {
-        val accounts = dbHelper.getAllAccounts().filter { it.region == marketFilter }
+        val accounts = filterAccounts(dbHelper.getAllAccounts(), marketFilter, groupFilter)
         val total = accounts.size
         val semaphore = Semaphore(4)
         val done = AtomicInteger(0)

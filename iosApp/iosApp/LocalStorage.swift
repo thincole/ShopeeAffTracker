@@ -43,12 +43,21 @@ actor LocalStorage {
         return store.accounts.first { $0.id == accountId }
     }
 
+    private func normalizedGroup(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? AccountGroups.defaultGroup : trimmed
+    }
+
     @discardableResult
     func insertAccount(_ account: ShopeeAccount) -> Int64 {
-        if let existingIndex = store.accounts.firstIndex(where: { $0.name == account.name }) {
+        let targetGroup = normalizedGroup(account.groupName)
+        if let existingIndex = store.accounts.firstIndex(where: {
+            $0.name == account.name && $0.region == account.region && normalizedGroup($0.groupName) == targetGroup
+        }) {
             let existing = store.accounts[existingIndex]
             var updated = account
             updated.id = existing.id
+            updated.groupName = targetGroup
             if updated.cookieOrToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 updated.cookieOrToken = existing.cookieOrToken
             }
@@ -69,6 +78,7 @@ actor LocalStorage {
             store.nextAccountId += 1
             var inserted = account
             inserted.id = newId
+            inserted.groupName = targetGroup
             store.accounts.append(inserted)
             persist()
             return newId
@@ -78,10 +88,14 @@ actor LocalStorage {
     func insertAccountsBatch(_ accounts: [ShopeeAccount]) -> Int {
         var processed = 0
         for account in accounts {
-            if let existingIndex = store.accounts.firstIndex(where: { $0.name == account.name }) {
+            let targetGroup = normalizedGroup(account.groupName)
+            if let existingIndex = store.accounts.firstIndex(where: {
+                $0.name == account.name && $0.region == account.region && normalizedGroup($0.groupName) == targetGroup
+            }) {
                 let existing = store.accounts[existingIndex]
                 var updated = account
                 updated.id = existing.id
+                updated.groupName = targetGroup
                 if updated.cookieOrToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     updated.cookieOrToken = existing.cookieOrToken
                 }
@@ -100,6 +114,7 @@ actor LocalStorage {
                 store.nextAccountId += 1
                 var inserted = account
                 inserted.id = newId
+                inserted.groupName = targetGroup
                 store.accounts.append(inserted)
             }
             processed += 1
@@ -111,12 +126,34 @@ actor LocalStorage {
     func updateAccount(_ account: ShopeeAccount) {
         if let index = store.accounts.firstIndex(where: { $0.id == account.id }) {
             var updated = account
+            updated.groupName = normalizedGroup(account.groupName)
             if updated.videoCount == nil {
                 updated.videoCount = store.accounts[index].videoCount
             }
             store.accounts[index] = updated
             persist()
         }
+    }
+
+    func renameGroup(oldName: String, newName: String) -> Int {
+        let oldTrim = oldName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let newTrim = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !oldTrim.isEmpty, !newTrim.isEmpty, oldTrim != newTrim else { return 0 }
+        var changed = 0
+        for idx in store.accounts.indices {
+            if normalizedGroup(store.accounts[idx].groupName) == oldTrim {
+                store.accounts[idx].groupName = newTrim
+                changed += 1
+            }
+        }
+        if changed > 0 { persist() }
+        return changed
+    }
+
+    func deleteGroupMoveToDefault(_ groupName: String) -> Int {
+        let trimmed = groupName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != AccountGroups.defaultGroup else { return 0 }
+        return renameGroup(oldName: trimmed, newName: AccountGroups.defaultGroup)
     }
 
     func updateAccountCookie(accountId: Int64, newCookie: String) {

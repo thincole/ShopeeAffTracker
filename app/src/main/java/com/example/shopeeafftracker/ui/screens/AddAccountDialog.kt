@@ -41,6 +41,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.shopeeafftracker.data.model.AccountCommissionDetail
+import com.example.shopeeafftracker.data.model.AccountGroups
 import com.example.shopeeafftracker.data.model.ShopeeAccount
 import com.example.shopeeafftracker.data.model.ShopeeRegion
 import com.example.shopeeafftracker.ui.theme.ShopeeOrange
@@ -52,6 +53,8 @@ fun AddAccountDialog(
     currentReportDate: String = "21-09-2026",
     existingDetail: AccountCommissionDetail? = null,
     defaultRegion: ShopeeRegion = ShopeeRegion.VN,
+    availableGroups: List<String> = listOf(AccountGroups.DEFAULT_GROUP),
+    defaultGroup: String = AccountGroups.DEFAULT_GROUP,
     onDismiss: () -> Unit,
     onOpenShopeeLogin: (ShopeeRegion) -> Unit,
     onImportTxtFile: () -> Unit,
@@ -64,6 +67,19 @@ fun AddAccountDialog(
     var passwordVisible by remember { mutableStateOf(false) }
     var selectedRegion by remember { mutableStateOf(existingAccount?.region ?: defaultRegion) }
     var regionDropdownExpanded by remember { mutableStateOf(false) }
+    val groupChoices = remember(availableGroups, existingAccount, defaultGroup) {
+        (listOf(AccountGroups.DEFAULT_GROUP) + availableGroups + listOfNotNull(existingAccount?.groupName, defaultGroup))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && it != AccountGroups.ALL_FILTER }
+            .distinct()
+    }
+    var selectedGroup by remember {
+        mutableStateOf(
+            existingAccount?.groupName?.trim()?.ifEmpty { AccountGroups.DEFAULT_GROUP }
+                ?: defaultGroup.trim().ifEmpty { AccountGroups.DEFAULT_GROUP }
+        )
+    }
+    var groupDropdownExpanded by remember { mutableStateOf(false) }
 
     var manualCommissionStr by remember {
         mutableStateOf(existingDetail?.totalCommission?.toString() ?: "")
@@ -119,6 +135,44 @@ fun AddAccountDialog(
                                 onClick = {
                                     selectedRegion = regionOption
                                     regionDropdownExpanded = false
+                                }
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Text(
+                    text = "Nhóm tài khoản:",
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+
+                ExposedDropdownMenuBox(
+                    expanded = groupDropdownExpanded,
+                    onExpandedChange = { groupDropdownExpanded = !groupDropdownExpanded },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedTextField(
+                        value = selectedGroup,
+                        onValueChange = {},
+                        readOnly = true,
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = groupDropdownExpanded) },
+                        modifier = Modifier.menuAnchor().fillMaxWidth(),
+                        colors = ExposedDropdownMenuDefaults.outlinedTextFieldColors()
+                    )
+                    ExposedDropdownMenu(
+                        expanded = groupDropdownExpanded,
+                        onDismissRequest = { groupDropdownExpanded = false }
+                    ) {
+                        groupChoices.forEach { grpOption ->
+                            DropdownMenuItem(
+                                text = { Text(grpOption) },
+                                onClick = {
+                                    selectedGroup = grpOption
+                                    groupDropdownExpanded = false
                                 }
                             )
                         }
@@ -260,6 +314,7 @@ fun AddAccountDialog(
                             name = accountName.trim(),
                             cookieOrToken = cookieOrToken.trim(),
                             region = selectedRegion,
+                            groupName = selectedGroup.trim().ifEmpty { AccountGroups.DEFAULT_GROUP },
                             loginUsername = loginUsername.trim(),
                             loginPassword = loginPassword
                         )

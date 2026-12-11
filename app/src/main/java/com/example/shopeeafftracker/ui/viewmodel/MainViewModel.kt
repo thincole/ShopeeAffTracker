@@ -9,6 +9,8 @@ import com.example.shopeeafftracker.data.local.AppUpdateInfo
 import com.example.shopeeafftracker.data.local.PhoneSignPrefs
 import com.example.shopeeafftracker.data.local.UpdateManager
 import com.example.shopeeafftracker.data.model.AccountCommissionDetail
+import com.example.shopeeafftracker.data.model.AccountGroups
+import com.example.shopeeafftracker.data.model.FinanceSettingsConfig
 import com.example.shopeeafftracker.data.model.GoogleSheetSyncConfig
 import com.example.shopeeafftracker.data.model.PhoneSignConfig
 import com.example.shopeeafftracker.data.model.ReportMode
@@ -55,6 +57,9 @@ data class MainUiState(
     val selectedReportDate: String = getYesterdayDateStr(),
     val reportMode: ReportMode = ReportMode.CONVERSION,
     val selectedMarketFilter: ShopeeRegion = ShopeeRegion.VN,
+    val selectedGroupFilter: String = AccountGroups.ALL_FILTER,
+    val availableGroups: List<String> = listOf(AccountGroups.DEFAULT_GROUP),
+    val showManageGroupsDialog: Boolean = false,
     val onlyDeadFilter: Boolean = false,
     val summaryReport: SummaryCommissionReport? = null,
     val accounts: List<ShopeeAccount> = emptyList(),
@@ -66,6 +71,7 @@ data class MainUiState(
     val phoneSignConfig: PhoneSignConfig = PhoneSignConfig(),
     val showPhoneSignDialog: Boolean = false,
     val phoneSignTestStatus: String = "",
+    val financeSettings: FinanceSettingsConfig = FinanceSettingsConfig(),
     val googleSheetConfig: GoogleSheetSyncConfig = GoogleSheetSyncConfig(),
     val isSyncingSheet: Boolean = false,
     val sheetSyncStatus: String = "",
@@ -99,12 +105,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         val activated = ActivationManager.isAppActivated(application)
         val signConfig = PhoneSignPrefs.load(application)
+        val financeConfig = PhoneSignPrefs.loadFinanceSettings(application)
         val sheetConfig = PhoneSignPrefs.loadSheetConfig(application)
+        val savedGroups = PhoneSignPrefs.loadSavedGroups(application)
         _uiState.update {
             it.copy(
                 isAppActivated = activated,
                 phoneSignConfig = signConfig,
-                googleSheetConfig = sheetConfig
+                financeSettings = financeConfig,
+                googleSheetConfig = sheetConfig,
+                availableGroups = savedGroups
             )
         }
 
@@ -140,20 +150,56 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshData()
     }
 
+    private fun mergeGroups(accountList: List<ShopeeAccount>): List<String> {
+        val saved = PhoneSignPrefs.loadSavedGroups(getApplication())
+        val merged = LinkedHashSet<String>()
+        merged.add(AccountGroups.DEFAULT_GROUP)
+        merged.addAll(saved)
+        for (acc in accountList) {
+            val g = acc.groupName.trim()
+            if (g.isNotEmpty() && g != AccountGroups.ALL_FILTER) merged.add(g)
+        }
+        return merged.toList()
+    }
+
+    private fun filterAccountsForUi(
+        accountList: List<ShopeeAccount>,
+        market: ShopeeRegion,
+        group: String
+    ): List<ShopeeAccount> {
+        return accountList.filter { acc ->
+            acc.region == market && (group == AccountGroups.ALL_FILTER || acc.groupName == group)
+        }
+    }
+
     private fun observeAccounts() {
         viewModelScope.launch {
             repository.accountsFlow.collect { accountList ->
-                val filter = _uiState.value.selectedMarketFilter
-                val filtered = accountList.filter { it.region == filter }
-                _uiState.update { it.copy(accounts = accountList, filteredAccounts = filtered) }
+                val state = _uiState.value
+                val groups = mergeGroups(accountList)
+                val activeGroup = if (state.selectedGroupFilter != AccountGroups.ALL_FILTER &&
+                    !groups.contains(state.selectedGroupFilter)
+                ) {
+                    AccountGroups.ALL_FILTER
+                } else {
+                    state.selectedGroupFilter
+                }
+                val filtered = filterAccountsForUi(accountList, state.selectedMarketFilter, activeGroup)
+                _uiState.update {
+                    it.copy(
+                        accounts = accountList,
+                        availableGroups = groups,
+                        selectedGroupFilter = activeGroup,
+                        filteredAccounts = filtered
+                    )
+                }
             }
         }
     }
 
     fun setMarketFilter(region: ShopeeRegion) {
         _uiState.update {
-            val allAccs = it.accounts
-            val filtered = allAccs.filter { acc -> acc.region == region }
+            val filtered = filterAccountsForUi(it.accounts, region, it.selectedGroupFilter)
             it.copy(
                 selectedMarketFilter = region,
                 filteredAccounts = filtered,
@@ -161,6 +207,112 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         refreshData()
+    }
+
+    fun setGroupFilter(group: String) {
+        val sheetCfg = PhoneSignPrefs.loadSheetConfig(getApplication(), group)
+        _uiState.update {
+            val filtered = filterAccountsForUi(it.accounts, it.selectedMarketFilter, group)
+            it.copy(
+                selectedGroupFilter = group,
+                filteredAccounts = filtered,
+                googleSheetConfig = sheetCfg,
+                onlyDeadFilter = false
+            )
+        }
+        refreshData()
+    }
+
+    fun showManageGroupsDialog(show: Boolean) {
+        _uiState.update { it.copy(showManageGroupsDialog = show) }
+    }
+
+    fun createGroup(rawName: String): Boolean {
+        val trimmed = rawName.trim()
+        if (trimmed.isEmpty() || trimmed == AccountGroups.ALL_FILTER || trimmed.equals("Tất cả", ignoreCase = true)) {
+            return false
+        }
+        val current = _uiState.value.availableGroups
+        if (current.any { it.equals(trimmed, ignoreCase = true) }) {
+            val existing = current.first { it.equals(trimmed, ignoreCase = true) }
+            setGroupFilter(existing)
+            return true
+        }
+        val updated = current + trimmed
+        PhoneSignPrefs.saveSavedGroups(getApplication(), updated)
+        val sheetCfg = PhoneSignPrefs.loadSheetConfig(getApplication(), trimmed)
+        _uiState.update {
+            val filtered = filterAccountsForUi(it.accounts, it.selectedMarketFilter, trimmed)
+            it.copy(
+                availableGroups = updated,
+                selectedGroupFilter = trimmed,
+                filteredAccounts = filtered,
+                googleSheetConfig = sheetCfg,
+                onlyDeadFilter = false,
+                statusBanner = "Đã tạo nhóm \"$trimmed\""
+            )
+        }
+        refreshData()
+        return true
+    }
+
+    fun renameGroup(oldName: String, rawNewName: String): Boolean {
+        val oldTrim = oldName.trim()
+        val newTrim = rawNewName.trim()
+        if (oldTrim.isEmpty() || newTrim.isEmpty() || oldTrim == newTrim ||
+            newTrim == AccountGroups.ALL_FILTER || newTrim.equals("Tất cả", ignoreCase = true)
+        ) {
+            return false
+        }
+        val updatedList = _uiState.value.availableGroups.map { if (it == oldTrim) newTrim else it }.distinct()
+        PhoneSignPrefs.saveSavedGroups(getApplication(), updatedList)
+        val wasSelected = _uiState.value.selectedGroupFilter == oldTrim
+        val nextSelected = if (wasSelected) newTrim else _uiState.value.selectedGroupFilter
+        viewModelScope.launch {
+            repository.renameGroup(oldTrim, newTrim)
+            _uiState.update {
+                val filtered = filterAccountsForUi(it.accounts, it.selectedMarketFilter, nextSelected)
+                it.copy(
+                    availableGroups = mergeGroups(it.accounts),
+                    selectedGroupFilter = nextSelected,
+                    filteredAccounts = filtered,
+                    statusBanner = "Đã đổi tên nhóm \"$oldTrim\" → \"$newTrim\""
+                )
+            }
+            if (wasSelected) refreshData()
+        }
+        return true
+    }
+
+    fun deleteGroup(groupName: String) {
+        val trimmed = groupName.trim()
+        if (trimmed.isEmpty() || trimmed == AccountGroups.DEFAULT_GROUP) return
+        val updatedList = _uiState.value.availableGroups.filter { it != trimmed }
+        PhoneSignPrefs.saveSavedGroups(getApplication(), updatedList)
+        val wasSelected = _uiState.value.selectedGroupFilter == trimmed
+        val nextSelected = if (wasSelected) AccountGroups.ALL_FILTER else _uiState.value.selectedGroupFilter
+        viewModelScope.launch {
+            repository.deleteGroupMoveToDefault(trimmed)
+            _uiState.update {
+                val filtered = filterAccountsForUi(it.accounts, it.selectedMarketFilter, nextSelected)
+                it.copy(
+                    availableGroups = updatedList.ifEmpty { listOf(AccountGroups.DEFAULT_GROUP) },
+                    selectedGroupFilter = nextSelected,
+                    filteredAccounts = filtered,
+                    statusBanner = "Đã xóa nhóm \"$trimmed\" (chuyển TK về Mặc định)"
+                )
+            }
+            if (wasSelected) refreshData()
+        }
+    }
+
+    fun loadSheetConfigForGroup(groupKey: String): GoogleSheetSyncConfig {
+        return PhoneSignPrefs.loadSheetConfig(getApplication(), groupKey)
+    }
+
+    fun activeGroupForNewAccount(): String {
+        val sel = _uiState.value.selectedGroupFilter
+        return if (sel == AccountGroups.ALL_FILTER) AccountGroups.DEFAULT_GROUP else sel
     }
 
     fun toggleOnlyDeadFilter() {
@@ -197,15 +349,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun saveFinanceSettings(config: FinanceSettingsConfig) {
+        PhoneSignPrefs.saveFinanceSettings(getApplication(), config)
+        _uiState.update {
+            it.copy(
+                financeSettings = config,
+                statusBanner = "Đã lưu cài đặt: Thực nhận ${config.formattedSharePercent()} • 1₱=${config.formattedRate(ShopeeRegion.PH)}đ"
+            )
+        }
+    }
+
     // --- Google Sheet User/Pass Sync ---
 
     fun syncCredentialsFromGoogleSheet(
         config: GoogleSheetSyncConfig,
         targetRegionForNew: ShopeeRegion,
+        targetGroupFilter: String,
         onComplete: (Boolean, String) -> Unit
     ) {
         if (_uiState.value.isSyncingSheet) return
-        PhoneSignPrefs.saveSheetConfig(getApplication(), config)
+        PhoneSignPrefs.saveSheetConfig(getApplication(), config, targetGroupFilter)
         _uiState.update {
             it.copy(
                 googleSheetConfig = config,
@@ -218,7 +381,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 sheetUrl = config.sheetUrl,
                 passwordOverride = config.defaultPassword,
                 onlyExisting = config.onlyExisting,
-                targetRegionForNew = targetRegionForNew
+                targetRegionForNew = targetRegionForNew,
+                targetGroupFilter = targetGroupFilter
             )
             _uiState.update {
                 it.copy(
@@ -240,19 +404,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val targetDate = _uiState.value.selectedReportDate
             val targetMode = _uiState.value.reportMode
             val targetMarket = _uiState.value.selectedMarketFilter
+            val targetGroup = _uiState.value.selectedGroupFilter
             val signCfg = _uiState.value.phoneSignConfig
+            val scopeLabel = if (targetGroup == AccountGroups.ALL_FILTER) targetMarket.code else "${targetMarket.code} • $targetGroup"
 
             _uiState.update {
                 it.copy(
                     isLoading = true,
-                    statusBanner = "Đang đồng bộ hoa hồng ${targetMarket.code}..."
+                    statusBanner = "Đang đồng bộ hoa hồng $scopeLabel..."
                 )
             }
             try {
                 // Show cached totals immediately so screen never flashes 0
-                val cached = repository.getCachedSummaryReport(targetDate, targetMarket)
+                val cached = repository.getCachedSummaryReport(targetDate, targetMarket, targetGroup)
                 if (_uiState.value.selectedReportDate == targetDate &&
-                    _uiState.value.selectedMarketFilter == targetMarket
+                    _uiState.value.selectedMarketFilter == targetMarket &&
+                    _uiState.value.selectedGroupFilter == targetGroup
                 ) {
                     _uiState.update { it.copy(summaryReport = cached) }
                 }
@@ -261,23 +428,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     reportDate = targetDate,
                     mode = targetMode,
                     marketFilter = targetMarket,
+                    groupFilter = targetGroup,
                     phoneSignConfig = signCfg,
                     includeVideoCount = false,
                     onProgress = { done, total, partial ->
                         if (_uiState.value.selectedReportDate == targetDate &&
-                            _uiState.value.selectedMarketFilter == targetMarket
+                            _uiState.value.selectedMarketFilter == targetMarket &&
+                            _uiState.value.selectedGroupFilter == targetGroup
                         ) {
                             _uiState.update {
                                 it.copy(
                                     summaryReport = partial,
-                                    statusBanner = "Hoa hồng ${targetMarket.code}: $done/$total..."
+                                    statusBanner = "Hoa hồng $scopeLabel: $done/$total..."
                                 )
                             }
                         }
                     }
                 )
                 if (_uiState.value.selectedReportDate == targetDate &&
-                    _uiState.value.selectedMarketFilter == targetMarket
+                    _uiState.value.selectedMarketFilter == targetMarket &&
+                    _uiState.value.selectedGroupFilter == targetGroup
                 ) {
                     val okCount = report.accountDetails.count { it.status == "Thành công" }
                     val dieCount = report.accountDetails.count { it.status == "Die Cookie" }
@@ -290,7 +460,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         it.copy(
                             summaryReport = report,
                             isLoading = false,
-                            statusBanner = "Hoa hồng ${targetMarket.code}: ${parts.joinToString(" • ")}"
+                            statusBanner = "Hoa hồng $scopeLabel: ${parts.joinToString(" • ")}"
                         )
                     }
                 }
@@ -315,27 +485,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val targetDate = _uiState.value.selectedReportDate
             val targetMarket = _uiState.value.selectedMarketFilter
+            val targetGroup = _uiState.value.selectedGroupFilter
             val signCfg = _uiState.value.phoneSignConfig
+            val scopeLabel = if (targetGroup == AccountGroups.ALL_FILTER) targetMarket.code else "${targetMarket.code} • $targetGroup"
 
             _uiState.update {
                 it.copy(
                     isFetchingVideoClicks = true,
-                    statusBanner = "Đang lấy Video & Click (${targetMarket.code})..."
+                    statusBanner = "Đang lấy Video & Click ($scopeLabel)..."
                 )
             }
             try {
                 val (ok, fail) = repository.refreshMarketVideoAndClicks(
                     reportDate = targetDate,
                     marketFilter = targetMarket,
+                    groupFilter = targetGroup,
                     phoneSignConfig = signCfg,
                     onProgress = { done, total ->
                         _uiState.update {
-                            it.copy(statusBanner = "Video & Click ${targetMarket.code}: $done/$total")
+                            it.copy(statusBanner = "Video & Click $scopeLabel: $done/$total")
                         }
                     }
                 )
                 // Reload stored details so updated video/click values show immediately
-                val updatedAccounts = repository.getAllAccounts().filter { it.region == targetMarket }
+                val updatedAccounts = filterAccountsForUi(repository.getAllAccounts(), targetMarket, targetGroup)
                 val currentSummary = _uiState.value.summaryReport
                 if (currentSummary != null) {
                     val accMap = updatedAccounts.associateBy { it.id }
@@ -701,7 +874,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val newAccount = ShopeeAccount(
                     name = username,
                     cookieOrToken = cookieStr,
-                    region = region
+                    region = region,
+                    groupName = activeGroupForNewAccount()
                 )
                 repository.addAccount(newAccount)
                 refreshData()
@@ -714,16 +888,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * - name|cookie
      * - name|cookie|REGION
      * - name|cookie|REGION|loginUser|loginPass
+     * - name|cookie|REGION|loginUser|loginPass|GROUP
      * - name|cookie|loginUser|loginPass
      * - name||REGION|loginUser|loginPass (ready for Get Cookie)
      */
     fun importAccountsFromTxtStream(
         inputStream: InputStream,
         targetRegion: ShopeeRegion = ShopeeRegion.VN,
+        targetGroup: String = AccountGroups.DEFAULT_GROUP,
         onResult: (Int) -> Unit
     ) {
+        val defaultGrp = targetGroup.trim().ifEmpty { AccountGroups.DEFAULT_GROUP }
         viewModelScope.launch(Dispatchers.IO) {
             val accountList = mutableListOf<ShopeeAccount>()
+            val discoveredGroups = LinkedHashSet<String>()
+            discoveredGroups.add(defaultGrp)
             try {
                 val lines = inputStream.bufferedReader().readLines()
                 for (line in lines) {
@@ -737,6 +916,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     var region = targetRegion
                     var loginUser = ""
                     var loginPass = ""
+                    var grp = defaultGrp
 
                     if (parts.size >= 3) {
                         val parsedRegion = runCatching {
@@ -746,6 +926,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             region = parsedRegion
                             if (parts.size >= 4) loginUser = parts[3]
                             if (parts.size >= 5) loginPass = parts[4]
+                            if (parts.size >= 6 && parts[5].isNotEmpty()) {
+                                grp = parts[5]
+                                discoveredGroups.add(grp)
+                            }
                         } else {
                             // Format: name|cookie|user|pass
                             loginUser = parts[2]
@@ -759,6 +943,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 name = name,
                                 cookieOrToken = cookie,
                                 region = region,
+                                groupName = grp,
                                 loginUsername = loginUser,
                                 loginPassword = loginPass
                             )
@@ -767,6 +952,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } catch (e: Exception) {
                 e.printStackTrace()
+            }
+
+            if (discoveredGroups.isNotEmpty()) {
+                val currentSaved = PhoneSignPrefs.loadSavedGroups(getApplication())
+                PhoneSignPrefs.saveSavedGroups(getApplication(), (currentSaved + discoveredGroups).distinct())
             }
 
             val insertedCount = if (accountList.isNotEmpty()) {
@@ -792,10 +982,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val writer = outputStream.bufferedWriter()
                 for (account in accountList) {
                     if (account.name.isNotBlank() && (account.cookieOrToken.isNotBlank() || account.loginUsername.isNotBlank())) {
-                        val line = if (account.loginUsername.isNotBlank() || account.loginPassword.isNotBlank()) {
-                            "${account.name}|${account.cookieOrToken}|${account.region.name}|${account.loginUsername}|${account.loginPassword}"
-                        } else {
-                            "${account.name}|${account.cookieOrToken}|${account.region.name}"
+                        val grp = account.groupName.trim().ifEmpty { AccountGroups.DEFAULT_GROUP }
+                        val line = when {
+                            grp != AccountGroups.DEFAULT_GROUP ->
+                                "${account.name}|${account.cookieOrToken}|${account.region.name}|${account.loginUsername}|${account.loginPassword}|$grp"
+                            account.loginUsername.isNotBlank() || account.loginPassword.isNotBlank() ->
+                                "${account.name}|${account.cookieOrToken}|${account.region.name}|${account.loginUsername}|${account.loginPassword}"
+                            else ->
+                                "${account.name}|${account.cookieOrToken}|${account.region.name}"
                         }
                         writer.write(line)
                         writer.newLine()

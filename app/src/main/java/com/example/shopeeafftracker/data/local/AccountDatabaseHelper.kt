@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.example.shopeeafftracker.data.model.AccountCommissionDetail
+import com.example.shopeeafftracker.data.model.AccountGroups
 import com.example.shopeeafftracker.data.model.AuthType
 import com.example.shopeeafftracker.data.model.ShopeeAccount
 import com.example.shopeeafftracker.data.model.ShopeeRegion
@@ -14,13 +15,14 @@ class AccountDatabaseHelper(context: Context) :
 
     companion object {
         private const val DATABASE_NAME = "shopee_accounts.db"
-        private const val DATABASE_VERSION = 8
+        private const val DATABASE_VERSION = 9
 
         private const val TABLE_ACCOUNTS = "shopee_accounts"
         private const val COLUMN_ID = "id"
         private const val COLUMN_NAME = "name"
         private const val COLUMN_COOKIE = "cookie_or_token"
         private const val COLUMN_REGION = "region"
+        private const val COLUMN_GROUP_NAME = "group_name"
         private const val COLUMN_LOGIN_USERNAME = "login_username"
         private const val COLUMN_LOGIN_PASSWORD = "login_password"
         private const val COLUMN_APP_ID = "app_id"
@@ -50,6 +52,7 @@ class AccountDatabaseHelper(context: Context) :
                 $COLUMN_NAME TEXT NOT NULL,
                 $COLUMN_COOKIE TEXT NOT NULL,
                 $COLUMN_REGION TEXT DEFAULT 'VN',
+                $COLUMN_GROUP_NAME TEXT DEFAULT 'Mặc định',
                 $COLUMN_LOGIN_USERNAME TEXT DEFAULT '',
                 $COLUMN_LOGIN_PASSWORD TEXT DEFAULT '',
                 $COLUMN_APP_ID TEXT,
@@ -93,6 +96,9 @@ class AccountDatabaseHelper(context: Context) :
         try {
             db.execSQL("ALTER TABLE $TABLE_ACCOUNTS ADD COLUMN $COLUMN_LOGIN_PASSWORD TEXT DEFAULT ''")
         } catch (_: Exception) {}
+        try {
+            db.execSQL("ALTER TABLE $TABLE_ACCOUNTS ADD COLUMN $COLUMN_GROUP_NAME TEXT DEFAULT 'Mặc định'")
+        } catch (_: Exception) {}
     }
 
     fun getAllAccounts(): List<ShopeeAccount> {
@@ -109,6 +115,13 @@ class AccountDatabaseHelper(context: Context) :
                     cursor.getString(cursor.getColumnIndexOrThrow(COLUMN_REGION)) ?: "VN"
                 } catch (_: Exception) {
                     "VN"
+                }
+                val groupName = try {
+                    val idx = cursor.getColumnIndex(COLUMN_GROUP_NAME)
+                    val raw = if (idx >= 0 && !cursor.isNull(idx)) cursor.getString(idx)?.trim().orEmpty() else ""
+                    raw.ifEmpty { AccountGroups.DEFAULT_GROUP }
+                } catch (_: Exception) {
+                    AccountGroups.DEFAULT_GROUP
                 }
                 val loginUser = try {
                     val idx = cursor.getColumnIndex(COLUMN_LOGIN_USERNAME)
@@ -143,6 +156,7 @@ class AccountDatabaseHelper(context: Context) :
                         name = name,
                         cookieOrToken = cookie,
                         region = region,
+                        groupName = groupName,
                         loginUsername = loginUser,
                         loginPassword = loginPass,
                         appId = appId,
@@ -165,10 +179,11 @@ class AccountDatabaseHelper(context: Context) :
 
     fun insertAccount(account: ShopeeAccount): Long {
         val db = writableDatabase
+        val targetGroup = account.groupName.trim().ifEmpty { AccountGroups.DEFAULT_GROUP }
 
         val cursor = db.rawQuery(
-            "SELECT $COLUMN_ID, $COLUMN_COOKIE, $COLUMN_LOGIN_USERNAME, $COLUMN_LOGIN_PASSWORD FROM $TABLE_ACCOUNTS WHERE $COLUMN_NAME = ? LIMIT 1",
-            arrayOf(account.name)
+            "SELECT $COLUMN_ID, $COLUMN_COOKIE, $COLUMN_LOGIN_USERNAME, $COLUMN_LOGIN_PASSWORD FROM $TABLE_ACCOUNTS WHERE $COLUMN_NAME = ? AND $COLUMN_REGION = ? AND COALESCE(NULLIF(TRIM($COLUMN_GROUP_NAME), ''), ?) = ? LIMIT 1",
+            arrayOf(account.name, account.region.name, AccountGroups.DEFAULT_GROUP, targetGroup)
         )
         var existingId: Long? = null
         var existingCookie = ""
@@ -190,6 +205,7 @@ class AccountDatabaseHelper(context: Context) :
             put(COLUMN_NAME, account.name)
             put(COLUMN_COOKIE, resolvedCookie)
             put(COLUMN_REGION, account.region.name)
+            put(COLUMN_GROUP_NAME, targetGroup)
             put(COLUMN_LOGIN_USERNAME, resolvedUser)
             put(COLUMN_LOGIN_PASSWORD, resolvedPass)
             put(COLUMN_APP_ID, account.appId)
@@ -213,9 +229,10 @@ class AccountDatabaseHelper(context: Context) :
         db.beginTransaction()
         try {
             for (account in accounts) {
+                val targetGroup = account.groupName.trim().ifEmpty { AccountGroups.DEFAULT_GROUP }
                 val cursor = db.rawQuery(
-                    "SELECT $COLUMN_ID, $COLUMN_COOKIE, $COLUMN_LOGIN_USERNAME, $COLUMN_LOGIN_PASSWORD FROM $TABLE_ACCOUNTS WHERE $COLUMN_NAME = ? LIMIT 1",
-                    arrayOf(account.name)
+                    "SELECT $COLUMN_ID, $COLUMN_COOKIE, $COLUMN_LOGIN_USERNAME, $COLUMN_LOGIN_PASSWORD FROM $TABLE_ACCOUNTS WHERE $COLUMN_NAME = ? AND $COLUMN_REGION = ? AND COALESCE(NULLIF(TRIM($COLUMN_GROUP_NAME), ''), ?) = ? LIMIT 1",
+                    arrayOf(account.name, account.region.name, AccountGroups.DEFAULT_GROUP, targetGroup)
                 )
                 var existingId: Long? = null
                 var existingCookie = ""
@@ -237,6 +254,7 @@ class AccountDatabaseHelper(context: Context) :
                     put(COLUMN_NAME, account.name)
                     put(COLUMN_COOKIE, resolvedCookie)
                     put(COLUMN_REGION, account.region.name)
+                    put(COLUMN_GROUP_NAME, targetGroup)
                     put(COLUMN_LOGIN_USERNAME, resolvedUser)
                     put(COLUMN_LOGIN_PASSWORD, resolvedPass)
                     put(COLUMN_APP_ID, account.appId)
@@ -264,10 +282,12 @@ class AccountDatabaseHelper(context: Context) :
 
     fun updateAccount(account: ShopeeAccount) {
         val db = writableDatabase
+        val targetGroup = account.groupName.trim().ifEmpty { AccountGroups.DEFAULT_GROUP }
         val values = ContentValues().apply {
             put(COLUMN_NAME, account.name)
             put(COLUMN_COOKIE, account.cookieOrToken)
             put(COLUMN_REGION, account.region.name)
+            put(COLUMN_GROUP_NAME, targetGroup)
             put(COLUMN_LOGIN_USERNAME, account.loginUsername)
             put(COLUMN_LOGIN_PASSWORD, account.loginPassword)
             put(COLUMN_APP_ID, account.appId)
@@ -277,6 +297,28 @@ class AccountDatabaseHelper(context: Context) :
             put(COLUMN_LAST_UPDATED, account.lastUpdated)
         }
         db.update(TABLE_ACCOUNTS, values, "$COLUMN_ID = ?", arrayOf(account.id.toString()))
+    }
+
+    fun renameGroup(oldName: String, newName: String): Int {
+        val oldTrim = oldName.trim()
+        val newTrim = newName.trim()
+        if (oldTrim.isEmpty() || newTrim.isEmpty() || oldTrim == newTrim) return 0
+        val db = writableDatabase
+        val values = ContentValues().apply {
+            put(COLUMN_GROUP_NAME, newTrim)
+        }
+        return db.update(
+            TABLE_ACCOUNTS,
+            values,
+            "COALESCE(NULLIF(TRIM($COLUMN_GROUP_NAME), ''), ?) = ?",
+            arrayOf(AccountGroups.DEFAULT_GROUP, oldTrim)
+        )
+    }
+
+    fun deleteGroupMoveToDefault(groupName: String): Int {
+        val trimmed = groupName.trim()
+        if (trimmed.isEmpty() || trimmed == AccountGroups.DEFAULT_GROUP) return 0
+        return renameGroup(trimmed, AccountGroups.DEFAULT_GROUP)
     }
 
     fun updateAccountCookie(accountId: Long, newCookie: String) {

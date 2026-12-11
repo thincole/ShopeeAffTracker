@@ -24,6 +24,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
@@ -31,9 +33,11 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FileUpload
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
@@ -46,6 +50,9 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -56,6 +63,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -65,11 +73,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.shopeeafftracker.data.local.UpdateManager
 import com.example.shopeeafftracker.data.model.AccountCommissionDetail
+import com.example.shopeeafftracker.data.model.AccountGroups
+import com.example.shopeeafftracker.data.model.FinanceSettingsConfig
 import com.example.shopeeafftracker.data.model.PhoneSignConfig
 import com.example.shopeeafftracker.data.model.ShopeeAccount
 import com.example.shopeeafftracker.data.model.ShopeeRegion
@@ -90,6 +101,7 @@ fun HomeScreen(viewModel: MainViewModel) {
     val context = LocalContext.current
 
     var pendingImportRegion by remember { mutableStateOf(uiState.selectedMarketFilter) }
+    var pendingImportGroup by remember { mutableStateOf(AccountGroups.DEFAULT_GROUP) }
 
     val txtFilePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
@@ -98,9 +110,9 @@ fun HomeScreen(viewModel: MainViewModel) {
             try {
                 val inputStream = context.contentResolver.openInputStream(uri)
                 if (inputStream != null) {
-                    viewModel.importAccountsFromTxtStream(inputStream, pendingImportRegion) { count ->
+                    viewModel.importAccountsFromTxtStream(inputStream, pendingImportRegion, pendingImportGroup) { count ->
                         if (count > 0) {
-                            Toast.makeText(context, "Đã nhập thành công $count tài khoản ${pendingImportRegion.flagEmoji} từ file TXT!", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "Đã nhập $count TK ${pendingImportRegion.flagEmoji} vào nhóm \"$pendingImportGroup\"!", Toast.LENGTH_SHORT).show()
                         } else {
                             Toast.makeText(context, "Không tìm thấy tài khoản hợp lệ trong file!", Toast.LENGTH_LONG).show()
                         }
@@ -167,20 +179,38 @@ fun HomeScreen(viewModel: MainViewModel) {
         )
     }
 
+    if (uiState.showManageGroupsDialog) {
+        val marketAccounts = uiState.accounts.filter { it.region == uiState.selectedMarketFilter }
+        ManageGroupsDialog(
+            groups = uiState.availableGroups,
+            marketAccountCounts = uiState.availableGroups.associateWith { grp ->
+                marketAccounts.count { it.groupName == grp }
+            },
+            onCreateGroup = { name -> viewModel.createGroup(name) },
+            onRenameGroup = { oldName, newName -> viewModel.renameGroup(oldName, newName) },
+            onDeleteGroup = { name -> viewModel.deleteGroup(name) },
+            onDismiss = { viewModel.showManageGroupsDialog(false) }
+        )
+    }
+
     if (uiState.showImportTxtDialog) {
         ImportTxtDialog(
             initialRegion = uiState.selectedMarketFilter,
+            availableGroups = uiState.availableGroups,
+            initialGroupFilter = uiState.selectedGroupFilter,
             initialSheetConfig = uiState.googleSheetConfig,
+            loadSheetConfigForGroup = { grp -> viewModel.loadSheetConfigForGroup(grp) },
             isSyncingSheet = uiState.isSyncingSheet,
             sheetSyncStatus = uiState.sheetSyncStatus,
             onDismiss = { viewModel.showImportTxtDialog(false) },
-            onConfirmSelectFile = { region ->
+            onConfirmSelectFile = { region, group ->
                 pendingImportRegion = region
+                pendingImportGroup = group
                 viewModel.showImportTxtDialog(false)
                 txtFilePickerLauncher.launch("text/*")
             },
-            onSyncGoogleSheet = { cfg, region ->
-                viewModel.syncCredentialsFromGoogleSheet(cfg, region) { ok, msg ->
+            onSyncGoogleSheet = { cfg, region, groupFilter ->
+                viewModel.syncCredentialsFromGoogleSheet(cfg, region, groupFilter) { ok, msg ->
                     if (ok) {
                         Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                     }
@@ -207,6 +237,8 @@ fun HomeScreen(viewModel: MainViewModel) {
             currentReportDate = uiState.selectedReportDate,
             existingDetail = currentEditingDetail,
             defaultRegion = uiState.selectedMarketFilter,
+            availableGroups = uiState.availableGroups,
+            defaultGroup = viewModel.activeGroupForNewAccount(),
             onDismiss = { viewModel.showAddAccountDialog(false) },
             onOpenShopeeLogin = { region ->
                 viewModel.showAddAccountDialog(false)
@@ -245,9 +277,60 @@ fun HomeScreen(viewModel: MainViewModel) {
         uiState.filteredAccounts
     }
 
+    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Trang chủ, 1 = Cài đặt
+    val appVersion = remember(context) { UpdateManager.getCurrentVersionName(context) }
+
     Scaffold(
-        containerColor = ScreenBackground
+        containerColor = ScreenBackground,
+        bottomBar = {
+            NavigationBar(containerColor = Color.White) {
+                NavigationBarItem(
+                    selected = selectedTab == 0,
+                    onClick = { selectedTab = 0 },
+                    icon = { Icon(Icons.Default.Home, contentDescription = "Trang chủ") },
+                    label = { Text("Trang chủ", fontWeight = FontWeight.SemiBold, fontSize = 12.sp) },
+                    colors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = ShopeeOrange,
+                        selectedTextColor = ShopeeOrange,
+                        indicatorColor = ShopeeOrangeLight
+                    )
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 1,
+                    onClick = { selectedTab = 1 },
+                    icon = { Icon(Icons.Default.Settings, contentDescription = "Cài đặt") },
+                    label = { Text("Cài đặt", fontWeight = FontWeight.SemiBold, fontSize = 12.sp) },
+                    colors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = ShopeeOrange,
+                        selectedTextColor = ShopeeOrange,
+                        indicatorColor = ShopeeOrangeLight
+                    )
+                )
+            }
+        }
     ) { innerPadding ->
+        if (selectedTab == 1) {
+            SettingsTabScreen(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                appVersion = appVersion,
+                totalAccounts = uiState.accounts.size,
+                totalGroups = uiState.availableGroups.size,
+                financeSettings = uiState.financeSettings,
+                phoneSignConfig = uiState.phoneSignConfig,
+                phoneSignTestStatus = uiState.phoneSignTestStatus,
+                onSaveFinance = { cfg ->
+                    viewModel.saveFinanceSettings(cfg)
+                    Toast.makeText(context, "Đã lưu tỷ giá & tỷ lệ hoa hồng!", Toast.LENGTH_SHORT).show()
+                },
+                onSavePhoneSign = { cfg ->
+                    viewModel.savePhoneSignConfig(cfg)
+                    Toast.makeText(context, "Đã lưu cấu hình PhoneSign!", Toast.LENGTH_SHORT).show()
+                },
+                onTestPhoneSign = { cfg -> viewModel.testPhoneSignConnection(cfg) }
+            )
+        } else {
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -257,13 +340,12 @@ fun HomeScreen(viewModel: MainViewModel) {
         ) {
             // Header Section
             item {
-                val appVersion = remember(context) { UpdateManager.getCurrentVersionName(context) }
                 HeaderSection(
                     appVersion = appVersion,
                     isAmountVisible = uiState.isAmountVisible,
                     phoneSignEnabled = uiState.phoneSignConfig.enabled,
                     onToggleVisibility = { viewModel.toggleAmountVisibility() },
-                    onOpenPhoneSign = { viewModel.showPhoneSignDialog(true) }
+                    onOpenPhoneSign = { selectedTab = 1 }
                 )
             }
 
@@ -272,6 +354,21 @@ fun HomeScreen(viewModel: MainViewModel) {
                 MarketFilterBar(
                     selectedFilter = uiState.selectedMarketFilter,
                     onFilterSelected = { filter -> viewModel.setMarketFilter(filter) }
+                )
+            }
+
+            // Account Group Filter Bar
+            item {
+                val marketAccounts = uiState.accounts.filter { it.region == uiState.selectedMarketFilter }
+                GroupFilterBar(
+                    groups = uiState.availableGroups,
+                    selectedGroup = uiState.selectedGroupFilter,
+                    totalMarketCount = marketAccounts.size,
+                    countsByGroup = uiState.availableGroups.associateWith { grp ->
+                        marketAccounts.count { it.groupName == grp }
+                    },
+                    onGroupSelected = { grp -> viewModel.setGroupFilter(grp) },
+                    onManageGroups = { viewModel.showManageGroupsDialog(true) }
                 )
             }
 
@@ -294,7 +391,9 @@ fun HomeScreen(viewModel: MainViewModel) {
                     totalAccounts = uiState.summaryReport?.totalAccounts ?: uiState.filteredAccounts.size,
                     lastUpdatedTime = uiState.summaryReport?.lastUpdatedTime ?: "",
                     isAmountVisible = uiState.isAmountVisible,
-                    selectedFilter = uiState.selectedMarketFilter
+                    selectedFilter = uiState.selectedMarketFilter,
+                    selectedGroupFilter = uiState.selectedGroupFilter,
+                    financeSettings = uiState.financeSettings
                 )
             }
 
@@ -515,12 +614,14 @@ fun HomeScreen(viewModel: MainViewModel) {
             }
 
             // Account Items
+            val showGroupBadge = uiState.selectedGroupFilter == AccountGroups.ALL_FILTER && uiState.availableGroups.size > 1
             items(displayedAccounts, key = { it.id }) { account ->
                 AccountItemCard(
                     account = account,
                     detail = detailsMap[account.id],
                     isAmountVisible = uiState.isAmountVisible,
                     isBusy = uiState.busyAccountId == account.id,
+                    showGroupBadge = showGroupBadge,
                     onAccountClick = { viewModel.openAccountHistoryDialog(account) },
                     onGetCookie = { viewModel.triggerGetCookie(account) },
                     onFetchVideoClick = { viewModel.refreshSingleAccountVideoAndClicks(account) },
@@ -533,6 +634,258 @@ fun HomeScreen(viewModel: MainViewModel) {
                 Spacer(modifier = Modifier.height(24.dp))
             }
         }
+        }
+    }
+}
+
+@Composable
+private fun SettingsTabScreen(
+    modifier: Modifier = Modifier,
+    appVersion: String,
+    totalAccounts: Int,
+    totalGroups: Int,
+    financeSettings: FinanceSettingsConfig,
+    phoneSignConfig: PhoneSignConfig,
+    phoneSignTestStatus: String,
+    onSaveFinance: (FinanceSettingsConfig) -> Unit,
+    onSavePhoneSign: (PhoneSignConfig) -> Unit,
+    onTestPhoneSign: (PhoneSignConfig) -> Unit
+) {
+    var shareStr by remember(financeSettings) {
+        mutableStateOf(
+            if (financeSettings.sharePercent % 1.0 == 0.0) financeSettings.sharePercent.toInt().toString()
+            else financeSettings.sharePercent.toString()
+        )
+    }
+    var phRateStr by remember(financeSettings) {
+        mutableStateOf(
+            if (financeSettings.phRateVnd % 1.0 == 0.0) financeSettings.phRateVnd.toInt().toString()
+            else financeSettings.phRateVnd.toString()
+        )
+    }
+    var idRateStr by remember(financeSettings) { mutableStateOf(financeSettings.idRateVnd.toString()) }
+    var myRateStr by remember(financeSettings) {
+        mutableStateOf(
+            if (financeSettings.myRateVnd % 1.0 == 0.0) financeSettings.myRateVnd.toInt().toString()
+            else financeSettings.myRateVnd.toString()
+        )
+    }
+
+    var signEnabled by remember(phoneSignConfig) { mutableStateOf(phoneSignConfig.enabled) }
+    var signUrl by remember(phoneSignConfig) { mutableStateOf(phoneSignConfig.baseUrl) }
+    var signApiKey by remember(phoneSignConfig) { mutableStateOf(phoneSignConfig.apiKey) }
+
+    fun parsePositive(raw: String, fallback: Double): Double =
+        raw.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it > 0.0 } ?: fallback
+
+    val previewShare = parsePositive(shareStr, financeSettings.sharePercent).coerceIn(0.1, 100.0)
+    val previewPhRate = parsePositive(phRateStr, financeSettings.phRateVnd)
+    val previewSampleNet = kotlin.math.round(1000.0 * previewPhRate * (previewShare / 100.0)).toLong()
+    val fmt = DecimalFormat("#,###")
+
+    Column(
+        modifier = modifier
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(
+            text = "Cài Đặt",
+            fontSize = 24.sp,
+            fontWeight = FontWeight.Bold,
+            color = TextPrimaryDark
+        )
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = Color.White),
+            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Tỷ Lệ Hoa Hồng & Tỷ Giá Quy Đổi VNĐ",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp,
+                    color = TextPrimaryDark
+                )
+
+                OutlinedTextField(
+                    value = shareStr,
+                    onValueChange = { shareStr = it },
+                    label = { Text("Tỷ lệ hoa hồng tôi nhận được (%)") },
+                    placeholder = { Text("63") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = phRateStr,
+                    onValueChange = { phRateStr = it },
+                    label = { Text("🇵🇭 Philippines: 1 ₱ = ? VNĐ") },
+                    placeholder = { Text("440") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = idRateStr,
+                    onValueChange = { idRateStr = it },
+                    label = { Text("🇮🇩 Indonesia: 1 Rp = ? VNĐ") },
+                    placeholder = { Text("1.6") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = myRateStr,
+                    onValueChange = { myRateStr = it },
+                    label = { Text("🇲🇾 Malaysia: 1 RM = ? VNĐ") },
+                    placeholder = { Text("5800") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Text(
+                    text = "🇻🇳 Việt Nam cố định 1 VNĐ • VD: 1.000 ₱ × ${fmt.format(previewPhRate.toLong()).replace(',', '.')} × ${if (previewShare % 1.0 == 0.0) "${previewShare.toInt()}%" else "$previewShare%"} = ${fmt.format(previewSampleNet).replace(',', '.')} VNĐ",
+                    fontSize = 11.sp,
+                    color = TextSecondaryGray
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            onSaveFinance(
+                                FinanceSettingsConfig(
+                                    sharePercent = parsePositive(shareStr, 63.0).coerceIn(0.1, 100.0),
+                                    phRateVnd = parsePositive(phRateStr, 440.0),
+                                    idRateVnd = parsePositive(idRateStr, 1.6),
+                                    myRateVnd = parsePositive(myRateStr, 5800.0)
+                                )
+                            )
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = ShopeeOrange)
+                    ) {
+                        Text("Lưu tỷ giá & %", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 13.sp)
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            val def = FinanceSettingsConfig()
+                            shareStr = "63"
+                            phRateStr = "440"
+                            idRateStr = "1.6"
+                            myRateStr = "5800"
+                            onSaveFinance(def)
+                        },
+                        modifier = Modifier.height(44.dp),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("Mặc định", color = TextPrimaryDark, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = Color.White),
+            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Dự phòng PhoneSign (chống 418)", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TextPrimaryDark)
+                        Text("Chỉ gọi /api/sign khi dính 418, không làm chậm đồng bộ", fontSize = 11.sp, color = TextSecondaryGray)
+                    }
+                    Switch(
+                        checked = signEnabled,
+                        onCheckedChange = { signEnabled = it },
+                        colors = SwitchDefaults.colors(checkedTrackColor = ShopeeOrange)
+                    )
+                }
+
+                OutlinedTextField(
+                    value = signUrl,
+                    onValueChange = { signUrl = it },
+                    label = { Text("URL Gateway") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = signApiKey,
+                    onValueChange = { signApiKey = it },
+                    label = { Text("X-API-Key") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { onTestPhoneSign(PhoneSignConfig(signEnabled, signUrl.trim(), signApiKey.trim())) },
+                        modifier = Modifier.height(42.dp),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text("Test kết nối", color = ShopeeOrange, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Button(
+                        onClick = { onSavePhoneSign(PhoneSignConfig(signEnabled, signUrl.trim(), signApiKey.trim())) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(42.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1F2937))
+                    ) {
+                        Text("Lưu PhoneSign", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                if (phoneSignTestStatus.isNotBlank()) {
+                    Text(
+                        text = phoneSignTestStatus,
+                        fontSize = 12.sp,
+                        color = if (phoneSignTestStatus.contains("OK")) Color(0xFF15803D) else ShopeeRed
+                    )
+                }
+            }
+        }
+
+        Text(
+            text = "Shopee Chuyển Đổi v$appVersion • $totalAccounts tài khoản • $totalGroups nhóm",
+            fontSize = 12.sp,
+            color = TextSecondaryGray,
+            modifier = Modifier.padding(top = 4.dp, bottom = 16.dp)
+        )
     }
 }
 
@@ -717,6 +1070,201 @@ private fun MarketFilterBar(
 }
 
 @Composable
+private fun GroupFilterBar(
+    groups: List<String>,
+    selectedGroup: String,
+    totalMarketCount: Int,
+    countsByGroup: Map<String, Int>,
+    onGroupSelected: (String) -> Unit,
+    onManageGroups: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        val allSelected = selectedGroup == AccountGroups.ALL_FILTER
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(14.dp))
+                .background(if (allSelected) Color(0xFF1F2937) else Color.White)
+                .border(1.dp, if (allSelected) Color(0xFF1F2937) else Color(0xFFD1D5DB), RoundedCornerShape(14.dp))
+                .clickable { onGroupSelected(AccountGroups.ALL_FILTER) }
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "Tất cả ($totalMarketCount)",
+                fontWeight = FontWeight.Bold,
+                fontSize = 12.sp,
+                color = if (allSelected) Color.White else TextPrimaryDark
+            )
+        }
+
+        groups.forEach { grp ->
+            val isSelected = selectedGroup == grp
+            val cnt = countsByGroup[grp] ?: 0
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (isSelected) Color(0xFF1F2937) else Color.White)
+                    .border(1.dp, if (isSelected) Color(0xFF1F2937) else Color(0xFFD1D5DB), RoundedCornerShape(14.dp))
+                    .clickable { onGroupSelected(grp) }
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "$grp ($cnt)",
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.sp,
+                    color = if (isSelected) Color.White else TextPrimaryDark
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(14.dp))
+                .background(ShopeeOrangeLight)
+                .border(1.dp, ShopeeOrange.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                .clickable { onManageGroups() }
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "+ Nhóm",
+                fontWeight = FontWeight.Bold,
+                fontSize = 12.sp,
+                color = ShopeeOrange
+            )
+        }
+    }
+}
+
+@Composable
+private fun ManageGroupsDialog(
+    groups: List<String>,
+    marketAccountCounts: Map<String, Int>,
+    onCreateGroup: (String) -> Boolean,
+    onRenameGroup: (String, String) -> Boolean,
+    onDeleteGroup: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var newGroupName by remember { mutableStateOf("") }
+    var renamingGroup by remember { mutableStateOf<String?>(null) }
+    var renameText by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Quản lý Nhóm Tài Khoản", fontWeight = FontWeight.Bold, fontSize = 17.sp) },
+        text = {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedTextField(
+                        value = newGroupName,
+                        onValueChange = { newGroupName = it },
+                        label = { Text("Tên nhóm mới (VD: Nhóm 2)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = {
+                            if (onCreateGroup(newGroupName)) {
+                                newGroupName = ""
+                            }
+                        },
+                        enabled = newGroupName.isNotBlank(),
+                        colors = ButtonDefaults.buttonColors(containerColor = ShopeeOrange),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        modifier = Modifier.height(50.dp)
+                    ) {
+                        Text("Thêm", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 13.sp)
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+                HorizontalDivider()
+                Spacer(modifier = Modifier.height(8.dp))
+
+                groups.forEach { grp ->
+                    val cnt = marketAccountCounts[grp] ?: 0
+                    if (renamingGroup == grp) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = renameText,
+                                onValueChange = { renameText = it },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = {
+                                if (onRenameGroup(grp, renameText)) {
+                                    renamingGroup = null
+                                }
+                            }) {
+                                Text("Lưu", color = ShopeeOrange, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(grp, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = TextPrimaryDark)
+                                Text("$cnt TK ở thị trường hiện tại", fontSize = 11.sp, color = TextSecondaryGray)
+                            }
+                            if (grp != AccountGroups.DEFAULT_GROUP) {
+                                IconButton(
+                                    onClick = {
+                                        renamingGroup = grp
+                                        renameText = grp
+                                    },
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(Icons.Default.Edit, contentDescription = "Đổi tên", tint = TextSecondaryGray, modifier = Modifier.size(18.dp))
+                                }
+                                IconButton(
+                                    onClick = { onDeleteGroup(grp) },
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Xóa nhóm", tint = ShopeeRed, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Xóa nhóm chỉ chuyển tài khoản về \"Mặc định\", không xóa tài khoản.",
+                    fontSize = 11.sp,
+                    color = TextSecondaryGray
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Đóng", fontWeight = FontWeight.Bold, color = ShopeeOrange)
+            }
+        }
+    )
+}
+
+@Composable
 private fun DateSelectorCard(
     reportDate: String,
     canShiftForward: Boolean,
@@ -818,10 +1366,16 @@ private fun TotalCommissionCard(
     totalAccounts: Int,
     lastUpdatedTime: String,
     isAmountVisible: Boolean,
-    selectedFilter: ShopeeRegion
+    selectedFilter: ShopeeRegion,
+    selectedGroupFilter: String = AccountGroups.ALL_FILTER,
+    financeSettings: FinanceSettingsConfig = FinanceSettingsConfig()
 ) {
     val formatter = DecimalFormat("#,###")
     val currency = selectedFilter.currencySymbol
+    val groupSuffix = if (selectedGroupFilter == AccountGroups.ALL_FILTER) "" else " • $selectedGroupFilter"
+    val netVnd = financeSettings.netVnd(totalCommission, selectedFilter)
+    val grossVnd = financeSettings.grossVnd(totalCommission, selectedFilter)
+    val shareLabel = financeSettings.formattedSharePercent()
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -860,12 +1414,60 @@ private fun TotalCommissionCard(
                 color = Color.White
             )
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(10.dp))
+
+            val netVndFormatted = if (isAmountVisible) {
+                "${formatter.format(netVnd).replace(',', '.')} VNĐ"
+            } else {
+                "•••••••• VNĐ"
+            }
+            val grossVndFormatted = if (isAmountVisible) {
+                "${formatter.format(grossVnd).replace(',', '.')} VNĐ"
+            } else {
+                "•••••••• VNĐ"
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.White.copy(alpha = 0.16f))
+                    .padding(horizontal = 12.dp, vertical = 9.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Thực nhận ($shareLabel)",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White.copy(alpha = 0.92f)
+                    )
+                    Text(
+                        text = netVndFormatted,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color.White
+                    )
+                }
+                if (selectedFilter != ShopeeRegion.VN) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Quy đổi gốc: $grossVndFormatted (1 $currency = ${financeSettings.formattedRate(selectedFilter)} đ)",
+                        fontSize = 11.sp,
+                        color = Color.White.copy(alpha = 0.82f)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
             HorizontalDivider(color = Color.White.copy(alpha = 0.25f), thickness = 1.dp)
             Spacer(modifier = Modifier.height(10.dp))
 
             Text(
-                text = "$totalAccounts tài khoản" + if (lastUpdatedTime.isNotBlank()) " ▪ Cập nhật $lastUpdatedTime" else "",
+                text = "$totalAccounts tài khoản$groupSuffix" + if (lastUpdatedTime.isNotBlank()) " ▪ Cập nhật $lastUpdatedTime" else "",
                 fontSize = 12.sp,
                 color = Color.White.copy(alpha = 0.85f)
             )
@@ -879,6 +1481,7 @@ private fun AccountItemCard(
     detail: AccountCommissionDetail?,
     isAmountVisible: Boolean,
     isBusy: Boolean,
+    showGroupBadge: Boolean = false,
     onAccountClick: () -> Unit,
     onGetCookie: () -> Unit,
     onFetchVideoClick: () -> Unit,
@@ -1052,6 +1655,24 @@ private fun AccountItemCard(
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     ) {
                         Text("UP", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color(0xFF1D4ED8))
+                    }
+                }
+
+                if (showGroupBadge) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color(0xFFF3F4F6))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = account.groupName,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFF374151),
+                            maxLines = 1
+                        )
                     }
                 }
 

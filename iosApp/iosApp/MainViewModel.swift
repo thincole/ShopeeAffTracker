@@ -8,6 +8,8 @@ final class MainViewModel: ObservableObject {
     @Published var selectedReportDate: String = AppFormatters.yesterdayDateString()
     @Published var reportMode: ReportMode = .CONVERSION
     @Published var selectedMarketFilter: ShopeeRegion = .vn
+    @Published var selectedGroupFilter: String = AccountGroups.allFilter
+    @Published var availableGroups: [String] = GroupPrefs.load()
     @Published var onlyDeadFilter: Bool = false
     @Published var summaryReport: SummaryCommissionReport? = nil
     @Published var accounts: [ShopeeAccount] = []
@@ -19,6 +21,7 @@ final class MainViewModel: ObservableObject {
 
     @Published var phoneSignConfig: PhoneSignConfig = PhoneSignPrefs.load()
     @Published var phoneSignTestStatus: String = ""
+    @Published var financeSettings: FinanceSettingsConfig = FinanceSettingsPrefs.load()
     @Published var googleSheetConfig: GoogleSheetSyncConfig = GoogleSheetPrefs.load()
     @Published var isSyncingSheet: Bool = false
     @Published var sheetSyncStatus: String = ""
@@ -38,6 +41,7 @@ final class MainViewModel: ObservableObject {
     @Published var isHistoryLoading: Bool = false
 
     @Published var pendingImportRegion: ShopeeRegion = .vn
+    @Published var pendingImportGroup: String = AccountGroups.defaultGroup
     @Published var isShowingFileImporter: Bool = false
     @Published var isShowingFileExporter: Bool = false
     @Published var exportDocument: ShopeeAccountsTextDocument = ShopeeAccountsTextDocument()
@@ -83,8 +87,100 @@ final class MainViewModel: ObservableObject {
     func setMarketFilter(_ region: ShopeeRegion) {
         selectedMarketFilter = region
         onlyDeadFilter = false
-        filteredAccounts = accounts.filter { $0.region == region }
+        recomputeFilteredAccounts()
         refreshData()
+    }
+
+    func setGroupFilter(_ group: String) {
+        selectedGroupFilter = group
+        onlyDeadFilter = false
+        googleSheetConfig = GoogleSheetPrefs.load(groupKey: group)
+        recomputeFilteredAccounts()
+        refreshData()
+    }
+
+    var activeGroupForNewAccount: String {
+        selectedGroupFilter == AccountGroups.allFilter ? AccountGroups.defaultGroup : selectedGroupFilter
+    }
+
+    var marketAccountsCount: Int {
+        accounts.filter { $0.region == selectedMarketFilter }.count
+    }
+
+    func marketAccountCount(forGroup group: String) -> Int {
+        accounts.filter { $0.region == selectedMarketFilter && $0.groupName == group }.count
+    }
+
+    func loadSheetConfigForGroup(_ groupKey: String) -> GoogleSheetSyncConfig {
+        return GoogleSheetPrefs.load(groupKey: groupKey)
+    }
+
+    @discardableResult
+    func createGroup(_ rawName: String) -> Bool {
+        let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed != AccountGroups.allFilter,
+              trimmed.lowercased() != "tất cả" else {
+            return false
+        }
+        if let existing = availableGroups.first(where: { $0.lowercased() == trimmed.lowercased() }) {
+            setGroupFilter(existing)
+            return true
+        }
+        var updated = availableGroups
+        updated.append(trimmed)
+        GroupPrefs.save(updated)
+        availableGroups = updated
+        selectedGroupFilter = trimmed
+        onlyDeadFilter = false
+        googleSheetConfig = GoogleSheetPrefs.load(groupKey: trimmed)
+        recomputeFilteredAccounts()
+        statusBanner = "Đã tạo nhóm \"\(trimmed)\""
+        refreshData()
+        return true
+    }
+
+    @discardableResult
+    func renameGroup(oldName: String, to rawNewName: String) -> Bool {
+        let oldTrim = oldName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let newTrim = rawNewName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !oldTrim.isEmpty, !newTrim.isEmpty, oldTrim != newTrim,
+              newTrim != AccountGroups.allFilter, newTrim.lowercased() != "tất cả" else {
+            return false
+        }
+        let mapped = availableGroups.map { $0 == oldTrim ? newTrim : $0 }
+        GroupPrefs.save(mapped)
+        let wasSelected = (selectedGroupFilter == oldTrim)
+        if wasSelected { selectedGroupFilter = newTrim }
+        Task {
+            await repository.renameGroup(oldName: oldTrim, newName: newTrim)
+            await loadAccounts()
+            statusBanner = "Đã đổi tên nhóm \"\(oldTrim)\" → \"\(newTrim)\""
+            if wasSelected { await refreshDataAsync() }
+        }
+        return true
+    }
+
+    func deleteGroup(_ groupName: String) {
+        let trimmed = groupName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != AccountGroups.defaultGroup else { return }
+        let updated = availableGroups.filter { $0 != trimmed }
+        GroupPrefs.save(updated)
+        let wasSelected = (selectedGroupFilter == trimmed)
+        if wasSelected { selectedGroupFilter = AccountGroups.allFilter }
+        Task {
+            await repository.deleteGroupMoveToDefault(trimmed)
+            await loadAccounts()
+            statusBanner = "Đã xóa nhóm \"\(trimmed)\" (chuyển TK về Mặc định)"
+            if wasSelected { await refreshDataAsync() }
+        }
+    }
+
+    private func recomputeFilteredAccounts() {
+        filteredAccounts = accounts.filter { acc in
+            acc.region == selectedMarketFilter &&
+            (selectedGroupFilter == AccountGroups.allFilter || acc.groupName == selectedGroupFilter)
+        }
     }
 
     func setSelectedDate(_ date: String) {
@@ -147,15 +243,22 @@ final class MainViewModel: ObservableObject {
         }
     }
 
+    func saveFinanceSettings(_ config: FinanceSettingsConfig) {
+        FinanceSettingsPrefs.save(config)
+        financeSettings = config
+        showToast("Đã lưu cài đặt: Thực nhận \(config.formattedSharePercent) • 1₱=\(config.formattedRate(.ph))đ")
+    }
+
     // MARK: - Google Sheet User/Pass Sync
 
     func syncCredentialsFromGoogleSheet(
         config: GoogleSheetSyncConfig,
         targetRegionForNew: ShopeeRegion,
+        targetGroupFilter: String,
         onComplete: @escaping (Bool, String) -> Void
     ) {
         guard !isSyncingSheet else { return }
-        GoogleSheetPrefs.save(config)
+        GoogleSheetPrefs.save(config, groupKey: targetGroupFilter)
         googleSheetConfig = config
         isSyncingSheet = true
         sheetSyncStatus = "Đang tải Google Sheet..."
@@ -165,7 +268,8 @@ final class MainViewModel: ObservableObject {
                 sheetUrl: config.sheetUrl,
                 passwordOverride: config.defaultPassword,
                 onlyExisting: config.onlyExisting,
-                targetRegionForNew: targetRegionForNew
+                targetRegionForNew: targetRegionForNew,
+                targetGroupFilter: targetGroupFilter
             )
             await loadAccounts()
             isSyncingSheet = false
@@ -190,46 +294,66 @@ final class MainViewModel: ObservableObject {
     private func loadAccounts() async {
         let all = await repository.getAllAccounts()
         accounts = all
-        filteredAccounts = all.filter { $0.region == selectedMarketFilter }
+        var merged = GroupPrefs.load()
+        var seen = Set(merged)
+        for acc in all {
+            let g = acc.groupName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !g.isEmpty && g != AccountGroups.allFilter && !seen.contains(g) {
+                seen.insert(g)
+                merged.append(g)
+            }
+        }
+        availableGroups = merged
+        if selectedGroupFilter != AccountGroups.allFilter && !seen.contains(selectedGroupFilter) {
+            selectedGroupFilter = AccountGroups.allFilter
+        }
+        recomputeFilteredAccounts()
     }
 
     func refreshDataAsync() async {
         let targetDate = selectedReportDate
         let targetMode = reportMode
         let targetMarket = selectedMarketFilter
+        let targetGroup = selectedGroupFilter
         let signCfg = phoneSignConfig
+        let scopeLabel = targetGroup == AccountGroups.allFilter ? targetMarket.code : "\(targetMarket.code) • \(targetGroup)"
 
         isLoading = true
         await loadAccounts()
         let cached = await repository.getCachedSummaryReport(
             reportDate: targetDate,
-            marketFilter: targetMarket
+            marketFilter: targetMarket,
+            groupFilter: targetGroup
         )
         guard !Task.isCancelled,
               selectedReportDate == targetDate,
-              selectedMarketFilter == targetMarket else {
+              selectedMarketFilter == targetMarket,
+              selectedGroupFilter == targetGroup else {
             return
         }
         summaryReport = cached
-        statusBanner = "Hoa hồng \(targetMarket.code): 0/\(cached.totalAccounts)..."
+        statusBanner = "Hoa hồng \(scopeLabel): 0/\(cached.totalAccounts)..."
 
         let report = await repository.getSummaryReport(
             reportDate: targetDate,
             mode: targetMode,
             marketFilter: targetMarket,
+            groupFilter: targetGroup,
             phoneSignConfig: signCfg,
             includeVideoCount: false,
             onProgress: { [weak self] done, total, partial in
                 guard let self = self,
                       self.selectedReportDate == targetDate,
-                      self.selectedMarketFilter == targetMarket else { return }
+                      self.selectedMarketFilter == targetMarket,
+                      self.selectedGroupFilter == targetGroup else { return }
                 self.summaryReport = partial
-                self.statusBanner = "Hoa hồng \(targetMarket.code): \(done)/\(total)..."
+                self.statusBanner = "Hoa hồng \(scopeLabel): \(done)/\(total)..."
             }
         )
         guard !Task.isCancelled,
               selectedReportDate == targetDate,
-              selectedMarketFilter == targetMarket else {
+              selectedMarketFilter == targetMarket,
+              selectedGroupFilter == targetGroup else {
             return
         }
         await loadAccounts()
@@ -242,7 +366,7 @@ final class MainViewModel: ObservableObject {
         var parts = ["\(okCnt) OK"]
         if dieCnt > 0 { parts.append("\(dieCnt) Die Cookie") }
         if rateCnt > 0 { parts.append("\(rateCnt) dính 418") }
-        statusBanner = "Hoa hồng \(targetMarket.code): \(parts.joined(separator: " • "))"
+        statusBanner = "Hoa hồng \(scopeLabel): \(parts.joined(separator: " • "))"
     }
 
     // MARK: - ON-DEMAND ONLY: Video & Click
@@ -252,17 +376,20 @@ final class MainViewModel: ObservableObject {
         Task {
             let targetDate = selectedReportDate
             let targetMarket = selectedMarketFilter
+            let targetGroup = selectedGroupFilter
             let signCfg = phoneSignConfig
+            let scopeLabel = targetGroup == AccountGroups.allFilter ? targetMarket.code : "\(targetMarket.code) • \(targetGroup)"
 
             isFetchingVideoClicks = true
-            statusBanner = "Đang lấy Video & Click (\(targetMarket.code))..."
+            statusBanner = "Đang lấy Video & Click (\(scopeLabel))..."
 
             let (ok, fail) = await repository.refreshMarketVideoAndClicks(
                 reportDate: targetDate,
                 marketFilter: targetMarket,
+                groupFilter: targetGroup,
                 phoneSignConfig: signCfg,
                 onProgress: { [weak self] done, total in
-                    self?.statusBanner = "Video & Click \(targetMarket.code): \(done)/\(total)"
+                    self?.statusBanner = "Video & Click \(scopeLabel): \(done)/\(total)"
                 }
             )
             await loadAccounts()
@@ -511,7 +638,8 @@ final class MainViewModel: ObservableObject {
                 let newAccount = ShopeeAccount(
                     name: username,
                     cookieOrToken: cookieStr,
-                    region: region
+                    region: region,
+                    groupName: activeGroupForNewAccount
                 )
                 await repository.addAccount(newAccount)
                 showToast("Đã thêm tài khoản \(username) \(region.flagEmoji)")
@@ -616,13 +744,13 @@ final class MainViewModel: ObservableObject {
         switch result {
         case .success(let urls):
             guard let url = urls.first else { return }
-            importAccountsFromURL(url, targetRegion: pendingImportRegion)
+            importAccountsFromURL(url, targetRegion: pendingImportRegion, targetGroup: pendingImportGroup)
         case .failure(let error):
             showToast("Lỗi đọc file: \(error.localizedDescription)")
         }
     }
 
-    private func importAccountsFromURL(_ url: URL, targetRegion: ShopeeRegion) {
+    private func importAccountsFromURL(_ url: URL, targetRegion: ShopeeRegion, targetGroup: String) {
         Task {
             let accessGranted = url.startAccessingSecurityScopedResource()
             defer {
@@ -633,12 +761,15 @@ final class MainViewModel: ObservableObject {
 
             do {
                 let text = try String(contentsOf: url, encoding: .utf8)
-                let parsedAccounts = parseAccountsText(text, defaultRegion: targetRegion)
+                let (parsedAccounts, discoveredGroups) = parseAccountsText(text, defaultRegion: targetRegion, defaultGroup: targetGroup)
                 if parsedAccounts.isEmpty {
                     showToast("Không tìm thấy tài khoản hợp lệ trong file!")
                 } else {
+                    if !discoveredGroups.isEmpty {
+                        GroupPrefs.save(GroupPrefs.load() + discoveredGroups)
+                    }
                     let count = await repository.addAccountsBatch(parsedAccounts)
-                    showToast("Đã nhập thành công \(count) tài khoản \(targetRegion.flagEmoji) từ file TXT!")
+                    showToast("Đã nhập \(count) TK \(targetRegion.flagEmoji) vào nhóm \"\(targetGroup)\"!")
                     await refreshDataAsync()
                 }
             } catch {
@@ -647,8 +778,16 @@ final class MainViewModel: ObservableObject {
         }
     }
 
-    private func parseAccountsText(_ content: String, defaultRegion: ShopeeRegion) -> [ShopeeAccount] {
+    private func parseAccountsText(
+        _ content: String,
+        defaultRegion: ShopeeRegion,
+        defaultGroup: String
+    ) -> ([ShopeeAccount], [String]) {
         var result: [ShopeeAccount] = []
+        let cleanDefaultGrp = defaultGroup.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? AccountGroups.defaultGroup
+            : defaultGroup.trimmingCharacters(in: .whitespacesAndNewlines)
+        var discoveredGroups: [String] = [cleanDefaultGrp]
         let lines = content.components(separatedBy: .newlines)
 
         for line in lines {
@@ -662,6 +801,7 @@ final class MainViewModel: ObservableObject {
             var region = defaultRegion
             var loginUser = ""
             var loginPass = ""
+            var grp = cleanDefaultGrp
 
             if parts.count >= 3 {
                 let regCode = parts[2].uppercased()
@@ -669,6 +809,10 @@ final class MainViewModel: ObservableObject {
                     region = parsedRegion
                     if parts.count >= 4 { loginUser = parts[3] }
                     if parts.count >= 5 { loginPass = parts[4] }
+                    if parts.count >= 6 && !parts[5].isEmpty {
+                        grp = parts[5]
+                        discoveredGroups.append(grp)
+                    }
                 } else {
                     loginUser = parts[2]
                     if parts.count >= 4 { loginPass = parts[3] }
@@ -681,13 +825,14 @@ final class MainViewModel: ObservableObject {
                         name: name,
                         cookieOrToken: cookie,
                         region: region,
+                        groupName: grp,
                         loginUsername: loginUser,
                         loginPassword: loginPass
                     )
                 )
             }
         }
-        return result
+        return (result, discoveredGroups)
     }
 
     func prepareExportTxt() {
@@ -697,6 +842,10 @@ final class MainViewModel: ObservableObject {
                 let name = acc.name.trimmingCharacters(in: .whitespacesAndNewlines)
                 let cookie = acc.cookieOrToken.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !name.isEmpty, (!cookie.isEmpty || !acc.loginUsername.isEmpty) else { return nil }
+                let grp = acc.groupName.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !grp.isEmpty && grp != AccountGroups.defaultGroup {
+                    return "\(name)|\(cookie)|\(acc.region.rawValue)|\(acc.loginUsername)|\(acc.loginPassword)|\(grp)"
+                }
                 if !acc.loginUsername.isEmpty || !acc.loginPassword.isEmpty {
                     return "\(name)|\(cookie)|\(acc.region.rawValue)|\(acc.loginUsername)|\(acc.loginPassword)"
                 }

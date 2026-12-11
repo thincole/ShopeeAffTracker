@@ -173,6 +173,48 @@ struct SilentRefreshResult {
     let message: String
 }
 
+enum AccountGroups {
+    static let allFilter = "__ALL__"
+    static let defaultGroup = "Mặc định"
+}
+
+enum GroupPrefs {
+    private static let keySavedGroups = "saved_account_groups_v1"
+
+    static func load() -> [String] {
+        let raw = UserDefaults.standard.string(forKey: keySavedGroups) ?? ""
+        var list: [String] = []
+        var seen: Set<String> = []
+        for part in raw.components(separatedBy: "\n") {
+            let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty && trimmed != AccountGroups.allFilter && !seen.contains(trimmed) {
+                seen.insert(trimmed)
+                list.append(trimmed)
+            }
+        }
+        if !seen.contains(AccountGroups.defaultGroup) {
+            list.insert(AccountGroups.defaultGroup, at: 0)
+        }
+        return list
+    }
+
+    static func save(_ groups: [String]) {
+        var cleaned: [String] = []
+        var seen: Set<String> = []
+        for raw in groups {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty && trimmed != AccountGroups.allFilter && !seen.contains(trimmed) {
+                seen.insert(trimmed)
+                cleaned.append(trimmed)
+            }
+        }
+        if !seen.contains(AccountGroups.defaultGroup) {
+            cleaned.insert(AccountGroups.defaultGroup, at: 0)
+        }
+        UserDefaults.standard.set(cleaned.joined(separator: "\n"), forKey: keySavedGroups)
+    }
+}
+
 struct GoogleSheetSyncConfig: Equatable {
     static let defaultSheetUrl =
         "https://docs.google.com/spreadsheets/d/1Pmw5BR0kKu0SQdhp7AOCt9dD8j6BgMUyzK-JFki4848/edit?gid=664034367#gid=664034367"
@@ -187,23 +229,55 @@ enum GoogleSheetPrefs {
     private static let keyPass = "gsheet_default_pass"
     private static let keyOnlyExisting = "gsheet_only_existing"
 
-    static func load() -> GoogleSheetSyncConfig {
+    private static func groupSuffix(_ groupKey: String?) -> String {
+        let trimmed = (groupKey ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed == AccountGroups.allFilter || trimmed == AccountGroups.defaultGroup {
+            return ""
+        }
+        return "_g_\(trimmed)"
+    }
+
+    static func load(groupKey: String? = nil) -> GoogleSheetSyncConfig {
         let ud = UserDefaults.standard
-        let savedUrl = (ud.string(forKey: keyUrl) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let savedPass = (ud.string(forKey: keyPass) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let onlyExisting = ud.object(forKey: keyOnlyExisting) == nil ? true : ud.bool(forKey: keyOnlyExisting)
+        let suffix = groupSuffix(groupKey)
+        let fallbackUrlRaw = (ud.string(forKey: keyUrl) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallbackUrl = fallbackUrlRaw.isEmpty ? GoogleSheetSyncConfig.defaultSheetUrl : fallbackUrlRaw
+        let fallbackPass = (ud.string(forKey: keyPass) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let savedUrl: String
+        if !suffix.isEmpty, let specific = ud.string(forKey: "\(keyUrl)\(suffix)")?.trimmingCharacters(in: .whitespacesAndNewlines), !specific.isEmpty {
+            savedUrl = specific
+        } else {
+            savedUrl = fallbackUrl
+        }
+
+        let savedPass: String
+        if !suffix.isEmpty, ud.object(forKey: "\(keyPass)\(suffix)") != nil {
+            savedPass = (ud.string(forKey: "\(keyPass)\(suffix)") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            savedPass = fallbackPass
+        }
+
+        let onlyExisting: Bool
+        if !suffix.isEmpty, ud.object(forKey: "\(keyOnlyExisting)\(suffix)") != nil {
+            onlyExisting = ud.bool(forKey: "\(keyOnlyExisting)\(suffix)")
+        } else {
+            onlyExisting = ud.object(forKey: keyOnlyExisting) == nil ? true : ud.bool(forKey: keyOnlyExisting)
+        }
+
         return GoogleSheetSyncConfig(
-            sheetUrl: savedUrl.isEmpty ? GoogleSheetSyncConfig.defaultSheetUrl : savedUrl,
+            sheetUrl: savedUrl,
             defaultPassword: savedPass,
             onlyExisting: onlyExisting
         )
     }
 
-    static func save(_ config: GoogleSheetSyncConfig) {
+    static func save(_ config: GoogleSheetSyncConfig, groupKey: String? = nil) {
         let ud = UserDefaults.standard
-        ud.set(config.sheetUrl.trimmingCharacters(in: .whitespacesAndNewlines), forKey: keyUrl)
-        ud.set(config.defaultPassword.trimmingCharacters(in: .whitespacesAndNewlines), forKey: keyPass)
-        ud.set(config.onlyExisting, forKey: keyOnlyExisting)
+        let suffix = groupSuffix(groupKey)
+        ud.set(config.sheetUrl.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "\(keyUrl)\(suffix)")
+        ud.set(config.defaultPassword.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "\(keyPass)\(suffix)")
+        ud.set(config.onlyExisting, forKey: "\(keyOnlyExisting)\(suffix)")
     }
 }
 
@@ -228,11 +302,89 @@ struct SheetCredentialParseResult {
     let errorMessage: String
 }
 
+struct FinanceSettingsConfig: Equatable {
+    var sharePercent: Double = 63.0
+    var phRateVnd: Double = 440.0
+    var idRateVnd: Double = 1.6
+    var myRateVnd: Double = 5800.0
+
+    func rateFor(_ region: ShopeeRegion) -> Double {
+        switch region {
+        case .vn: return 1.0
+        case .ph: return phRateVnd
+        case .indonesia: return idRateVnd
+        case .my: return myRateVnd
+        }
+    }
+
+    func grossVnd(localAmount: Int64, region: ShopeeRegion) -> Int64 {
+        guard localAmount > 0 else { return 0 }
+        return Int64((Double(localAmount) * rateFor(region)).rounded())
+    }
+
+    func netVnd(localAmount: Int64, region: ShopeeRegion) -> Int64 {
+        guard localAmount > 0 else { return 0 }
+        return Int64((Double(localAmount) * rateFor(region) * (sharePercent / 100.0)).rounded())
+    }
+
+    var formattedSharePercent: String {
+        if sharePercent.truncatingRemainder(dividingBy: 1.0) == 0 {
+            return "\(Int(sharePercent))%"
+        }
+        return String(format: "%.1f%%", sharePercent)
+    }
+
+    func formattedRate(_ region: ShopeeRegion) -> String {
+        let r = rateFor(region)
+        if r.truncatingRemainder(dividingBy: 1.0) == 0 {
+            return AppFormatters.formatDots(Int64(r))
+        }
+        var s = String(format: "%.2f", r)
+        while s.hasSuffix("0") { s.removeLast() }
+        if s.hasSuffix(".") { s.removeLast() }
+        return s
+    }
+}
+
+enum FinanceSettingsPrefs {
+    private static let keyShare = "fin_share_percent"
+    private static let keyPh = "fin_rate_ph"
+    private static let keyId = "fin_rate_id"
+    private static let keyMy = "fin_rate_my"
+
+    static func load() -> FinanceSettingsConfig {
+        let ud = UserDefaults.standard
+        func readDouble(_ key: String, default defVal: Double) -> Double {
+            if let s = ud.string(forKey: key)?.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: "."),
+               let v = Double(s), v > 0 {
+                return v
+            }
+            return defVal
+        }
+        let share = min(max(readDouble(keyShare, default: 63.0), 0.1), 100.0)
+        return FinanceSettingsConfig(
+            sharePercent: share,
+            phRateVnd: readDouble(keyPh, default: 440.0),
+            idRateVnd: readDouble(keyId, default: 1.6),
+            myRateVnd: readDouble(keyMy, default: 5800.0)
+        )
+    }
+
+    static func save(_ config: FinanceSettingsConfig) {
+        let ud = UserDefaults.standard
+        ud.set(String(config.sharePercent), forKey: keyShare)
+        ud.set(String(config.phRateVnd), forKey: keyPh)
+        ud.set(String(config.idRateVnd), forKey: keyId)
+        ud.set(String(config.myRateVnd), forKey: keyMy)
+    }
+}
+
 struct ShopeeAccount: Identifiable, Codable, Equatable, Hashable {
     var id: Int64 = 0
     var name: String
     var cookieOrToken: String
     var region: ShopeeRegion = .vn
+    var groupName: String = AccountGroups.defaultGroup
     var loginUsername: String = ""
     var loginPassword: String = ""
     var appId: String = ""
@@ -248,7 +400,7 @@ struct ShopeeAccount: Identifiable, Codable, Equatable, Hashable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, cookieOrToken, region, loginUsername, loginPassword
+        case id, name, cookieOrToken, region, groupName, loginUsername, loginPassword
         case appId, appSecret, authType, status, lastUpdated, videoCount
     }
 
@@ -257,6 +409,7 @@ struct ShopeeAccount: Identifiable, Codable, Equatable, Hashable {
         name: String,
         cookieOrToken: String,
         region: ShopeeRegion = .vn,
+        groupName: String = AccountGroups.defaultGroup,
         loginUsername: String = "",
         loginPassword: String = "",
         appId: String = "",
@@ -270,6 +423,8 @@ struct ShopeeAccount: Identifiable, Codable, Equatable, Hashable {
         self.name = name
         self.cookieOrToken = cookieOrToken
         self.region = region
+        let trimmedGrp = groupName.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.groupName = trimmedGrp.isEmpty ? AccountGroups.defaultGroup : trimmedGrp
         self.loginUsername = loginUsername
         self.loginPassword = loginPassword
         self.appId = appId
@@ -286,6 +441,9 @@ struct ShopeeAccount: Identifiable, Codable, Equatable, Hashable {
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
         cookieOrToken = try c.decodeIfPresent(String.self, forKey: .cookieOrToken) ?? ""
         region = try c.decodeIfPresent(ShopeeRegion.self, forKey: .region) ?? .vn
+        let rawGroup = (try c.decodeIfPresent(String.self, forKey: .groupName) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        groupName = rawGroup.isEmpty ? AccountGroups.defaultGroup : rawGroup
         loginUsername = try c.decodeIfPresent(String.self, forKey: .loginUsername) ?? ""
         loginPassword = try c.decodeIfPresent(String.self, forKey: .loginPassword) ?? ""
         appId = try c.decodeIfPresent(String.self, forKey: .appId) ?? ""

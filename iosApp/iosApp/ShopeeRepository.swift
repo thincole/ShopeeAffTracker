@@ -38,11 +38,20 @@ final class ShopeeRepository: @unchecked Sendable {
         await storage.deleteAccount(accountId: accountId)
     }
 
+    func renameGroup(oldName: String, newName: String) async {
+        _ = await storage.renameGroup(oldName: oldName, newName: newName)
+    }
+
+    func deleteGroupMoveToDefault(_ groupName: String) async {
+        _ = await storage.deleteGroupMoveToDefault(groupName)
+    }
+
     func syncCredentialsFromGoogleSheet(
         sheetUrl: String,
         passwordOverride: String = "",
         onlyExisting: Bool = true,
-        targetRegionForNew: ShopeeRegion = .ph
+        targetRegionForNew: ShopeeRegion = .ph,
+        targetGroupFilter: String = AccountGroups.allFilter
     ) async -> GoogleSheetSyncResult {
         let parsed = await apiService.fetchGoogleSheetCredentials(
             rawSheetUrl: sheetUrl,
@@ -92,12 +101,20 @@ final class ShopeeRepository: @unchecked Sendable {
             }
         }
 
-        let existingAccounts = await storage.getAllAccounts()
+        let trimmedGrp = targetGroupFilter.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filterBySpecificGroup = !trimmedGrp.isEmpty && trimmedGrp != AccountGroups.allFilter
+        let insertGroupName = filterBySpecificGroup ? trimmedGrp : AccountGroups.defaultGroup
+
+        let allExisting = await storage.getAllAccounts()
+        let scopedAccounts = filterBySpecificGroup
+            ? allExisting.filter { $0.groupName == trimmedGrp }
+            : allExisting
+
         var updates: [(accountId: Int64, username: String, password: String)] = []
         var matchedKeysForNew: Set<String> = []
         var skipped = 0
 
-        for acc in existingAccounts {
+        for acc in scopedAccounts {
             let normName = acc.name.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
             let suffix = stripRegionPrefix(normName)
 
@@ -138,6 +155,7 @@ final class ShopeeRepository: @unchecked Sendable {
                         name: code,
                         cookieOrToken: "",
                         region: targetRegionForNew,
+                        groupName: insertGroupName,
                         loginUsername: user,
                         loginPassword: parsed.defaultPassword
                     )
@@ -148,7 +166,8 @@ final class ShopeeRepository: @unchecked Sendable {
             }
         }
 
-        var parts = ["Đã nạp User/Pass cho \(updatedCount) TK (pass: \(parsed.defaultPassword))"]
+        let scopeLabel = filterBySpecificGroup ? " [\(trimmedGrp)]" : ""
+        var parts = ["Đã nạp User/Pass\(scopeLabel) cho \(updatedCount) TK (pass: \(parsed.defaultPassword))"]
         if insertedCount > 0 { parts.append("Thêm mới \(insertedCount) TK") }
         if skipped > 0 && onlyExisting { parts.append("Không khớp \(skipped) TK") }
 
@@ -183,19 +202,33 @@ final class ShopeeRepository: @unchecked Sendable {
         return res
     }
 
+    private func filterAccounts(
+        _ allAccounts: [ShopeeAccount],
+        marketFilter: ShopeeRegion?,
+        groupFilter: String?
+    ) -> [ShopeeAccount] {
+        let byMarket: [ShopeeAccount]
+        if let filter = marketFilter {
+            byMarket = allAccounts.filter { $0.region == filter }
+        } else {
+            byMarket = allAccounts
+        }
+        let grp = (groupFilter ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !grp.isEmpty && grp != AccountGroups.allFilter {
+            return byMarket.filter { $0.groupName == grp }
+        }
+        return byMarket
+    }
+
     /// Load cached daily report immediately so UI shows last known numbers
     /// instead of flashing 0 while live refresh runs.
     func getCachedSummaryReport(
         reportDate: String,
-        marketFilter: ShopeeRegion? = nil
+        marketFilter: ShopeeRegion? = nil,
+        groupFilter: String? = nil
     ) async -> SummaryCommissionReport {
         let allAccounts = await storage.getAllAccounts()
-        let accounts: [ShopeeAccount]
-        if let filter = marketFilter {
-            accounts = allAccounts.filter { $0.region == filter }
-        } else {
-            accounts = allAccounts
-        }
+        let accounts = filterAccounts(allAccounts, marketFilter: marketFilter, groupFilter: groupFilter)
 
         var details: [AccountCommissionDetail] = []
         details.reserveCapacity(accounts.count)
@@ -253,17 +286,13 @@ final class ShopeeRepository: @unchecked Sendable {
         reportDate: String,
         mode: ReportMode,
         marketFilter: ShopeeRegion? = nil,
+        groupFilter: String? = nil,
         phoneSignConfig: PhoneSignConfig = PhoneSignConfig(),
         includeVideoCount: Bool = false,
         onProgress: (@MainActor (Int, Int, SummaryCommissionReport) -> Void)? = nil
     ) async -> SummaryCommissionReport {
         let allAccounts = await storage.getAllAccounts()
-        let accounts: [ShopeeAccount]
-        if let filter = marketFilter {
-            accounts = allAccounts.filter { $0.region == filter }
-        } else {
-            accounts = allAccounts
-        }
+        let accounts = filterAccounts(allAccounts, marketFilter: marketFilter, groupFilter: groupFilter)
         let totalCount = accounts.count
 
         // Pre-fill map with cached values so partial snapshots stay complete
@@ -419,15 +448,16 @@ final class ShopeeRepository: @unchecked Sendable {
         return (liveVideo, liveClicks)
     }
 
-    /// ON-DEMAND ONLY: Fetch Video count + Clicks for active market (4-worker sliding pool).
+    /// ON-DEMAND ONLY: Fetch Video count + Clicks for active market/group (4-worker sliding pool).
     func refreshMarketVideoAndClicks(
         reportDate: String,
         marketFilter: ShopeeRegion,
+        groupFilter: String? = nil,
         phoneSignConfig: PhoneSignConfig = PhoneSignConfig(),
         onProgress: (@MainActor (Int, Int) -> Void)? = nil
     ) async -> (Int, Int) {
         let allAccounts = await storage.getAllAccounts()
-        let accounts = allAccounts.filter { $0.region == marketFilter }
+        let accounts = filterAccounts(allAccounts, marketFilter: marketFilter, groupFilter: groupFilter)
         let total = accounts.count
         var ok = 0
         var fail = 0

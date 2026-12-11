@@ -20,11 +20,17 @@ enum class ShopeeRegion(
     MY("MY", "Malaysia 🇲🇾", "🇲🇾", "affiliate.shopee.com.my", "shopee.com.my", "creator.shopee.com.my", "sv.shopee.com.my", "com.shopee.my", "com.my", "+0800", "RM", "en")
 }
 
+object AccountGroups {
+    const val ALL_FILTER = "__ALL__"
+    const val DEFAULT_GROUP = "Mặc định"
+}
+
 data class ShopeeAccount(
     val id: Long = 0,
     val name: String,
     val cookieOrToken: String,
     val region: ShopeeRegion = ShopeeRegion.VN,
+    val groupName: String = AccountGroups.DEFAULT_GROUP,
     val loginUsername: String = "",
     val loginPassword: String = "",
     val appId: String = "",
@@ -72,6 +78,47 @@ data class GoogleSheetSyncResult(
     val detectedPassword: String = "",
     val message: String = ""
 )
+
+data class FinanceSettingsConfig(
+    val sharePercent: Double = 63.0,
+    val phRateVnd: Double = 440.0,
+    val idRateVnd: Double = 1.6,
+    val myRateVnd: Double = 5800.0
+) {
+    fun rateFor(region: ShopeeRegion): Double = when (region) {
+        ShopeeRegion.VN -> 1.0
+        ShopeeRegion.PH -> phRateVnd
+        ShopeeRegion.ID -> idRateVnd
+        ShopeeRegion.MY -> myRateVnd
+    }
+
+    fun grossVnd(localAmount: Long, region: ShopeeRegion): Long {
+        if (localAmount <= 0L) return 0L
+        return kotlin.math.round(localAmount.toDouble() * rateFor(region)).toLong()
+    }
+
+    fun netVnd(localAmount: Long, region: ShopeeRegion): Long {
+        if (localAmount <= 0L) return 0L
+        return kotlin.math.round(localAmount.toDouble() * rateFor(region) * (sharePercent / 100.0)).toLong()
+    }
+
+    fun formattedSharePercent(): String {
+        return if (sharePercent % 1.0 == 0.0) {
+            "${sharePercent.toInt()}%"
+        } else {
+            String.format(java.util.Locale.US, "%.1f%%", sharePercent)
+        }
+    }
+
+    fun formattedRate(region: ShopeeRegion): String {
+        val r = rateFor(region)
+        return if (r % 1.0 == 0.0) {
+            java.text.DecimalFormat("#,###").format(r.toLong()).replace(',', '.')
+        } else {
+            String.format(java.util.Locale.US, "%.2f", r).trimEnd('0').trimEnd('.')
+        }
+    }
+}
 
 enum class AuthType {
     COOKIE, OPEN_API, MANUAL

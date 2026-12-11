@@ -5,6 +5,8 @@ struct AddAccountSheet: View {
     let currentReportDate: String
     let existingDetail: AccountCommissionDetail?
     let defaultRegion: ShopeeRegion
+    let availableGroups: [String]
+    let defaultGroup: String
     let onDismiss: () -> Void
     let onOpenShopeeLogin: (ShopeeRegion) -> Void
     let onImportTxtFile: () -> Void
@@ -16,6 +18,7 @@ struct AddAccountSheet: View {
     @State private var loginPassword: String
     @State private var showPassword: Bool = false
     @State private var selectedRegion: ShopeeRegion
+    @State private var selectedGroup: String
     @State private var manualCommissionStr: String
     @State private var manualClicksStr: String
     @State private var manualOrdersStr: String
@@ -25,6 +28,8 @@ struct AddAccountSheet: View {
         currentReportDate: String,
         existingDetail: AccountCommissionDetail?,
         defaultRegion: ShopeeRegion,
+        availableGroups: [String] = [AccountGroups.defaultGroup],
+        defaultGroup: String = AccountGroups.defaultGroup,
         onDismiss: @escaping () -> Void,
         onOpenShopeeLogin: @escaping (ShopeeRegion) -> Void,
         onImportTxtFile: @escaping () -> Void,
@@ -34,6 +39,15 @@ struct AddAccountSheet: View {
         self.currentReportDate = currentReportDate
         self.existingDetail = existingDetail
         self.defaultRegion = defaultRegion
+        var mergedGroups: [String] = [AccountGroups.defaultGroup]
+        for g in availableGroups + [existingAccount?.groupName ?? "", defaultGroup] {
+            let trimmed = g.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty && trimmed != AccountGroups.allFilter && !mergedGroups.contains(trimmed) {
+                mergedGroups.append(trimmed)
+            }
+        }
+        self.availableGroups = mergedGroups
+        self.defaultGroup = defaultGroup
         self.onDismiss = onDismiss
         self.onOpenShopeeLogin = onOpenShopeeLogin
         self.onImportTxtFile = onImportTxtFile
@@ -44,6 +58,8 @@ struct AddAccountSheet: View {
         _loginUsername = State(initialValue: existingAccount?.loginUsername ?? "")
         _loginPassword = State(initialValue: existingAccount?.loginPassword ?? "")
         _selectedRegion = State(initialValue: existingAccount?.region ?? defaultRegion)
+        let initGrp = (existingAccount?.groupName ?? defaultGroup).trimmingCharacters(in: .whitespacesAndNewlines)
+        _selectedGroup = State(initialValue: initGrp.isEmpty ? AccountGroups.defaultGroup : initGrp)
         _manualCommissionStr = State(initialValue: existingDetail != nil ? "\(existingDetail!.totalCommission)" : "")
         _manualClicksStr = State(initialValue: existingDetail != nil ? "\(existingDetail!.clickCount)" : "")
         _manualOrdersStr = State(initialValue: existingDetail != nil ? "\(existingDetail!.orderCount)" : "")
@@ -67,6 +83,35 @@ struct AddAccountSheet: View {
                         } label: {
                             HStack {
                                 Text(selectedRegion.displayName)
+                                    .foregroundColor(AppTheme.textPrimaryDark)
+                                Spacer()
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundColor(AppTheme.textSecondaryGray)
+                            }
+                            .padding(12)
+                            .background(Color.white)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10)
+                                    .stroke(Color.gray.opacity(0.35), lineWidth: 1)
+                            )
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Nhóm tài khoản:")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(AppTheme.textPrimaryDark)
+
+                        Menu {
+                            ForEach(availableGroups, id: \.self) { grp in
+                                Button(grp) {
+                                    selectedGroup = grp
+                                }
+                            }
+                        } label: {
+                            HStack {
+                                Text(selectedGroup)
                                     .foregroundColor(AppTheme.textPrimaryDark)
                                 Spacer()
                                 Image(systemName: "chevron.down")
@@ -285,6 +330,8 @@ struct AddAccountSheet: View {
         accountToSave.name = trimmedName
         accountToSave.cookieOrToken = cookieOrToken.trimmingCharacters(in: .whitespacesAndNewlines)
         accountToSave.region = selectedRegion
+        let trimmedGrp = selectedGroup.trimmingCharacters(in: .whitespacesAndNewlines)
+        accountToSave.groupName = trimmedGrp.isEmpty ? AccountGroups.defaultGroup : trimmedGrp
         accountToSave.loginUsername = loginUsername.trimmingCharacters(in: .whitespacesAndNewlines)
         accountToSave.loginPassword = loginPassword
 

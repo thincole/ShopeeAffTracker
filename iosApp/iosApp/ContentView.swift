@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 private enum ActiveHomeSheet: Identifiable {
@@ -8,6 +9,7 @@ private enum ActiveHomeSheet: Identifiable {
     case importTxt
     case accountHistory(ShopeeAccount)
     case phoneSignSettings
+    case manageGroups
 
     var id: String {
         switch self {
@@ -17,12 +19,14 @@ private enum ActiveHomeSheet: Identifiable {
         case .importTxt: return "importTxt"
         case .accountHistory(let acc): return "history_\(acc.id)"
         case .phoneSignSettings: return "phoneSignSettings"
+        case .manageGroups: return "manageGroups"
         }
     }
 }
 
 struct ContentView: View {
     @StateObject private var viewModel = MainViewModel()
+    @State private var selectedTab: Int = 0
     @State private var activeSheet: ActiveHomeSheet? = nil
     @State private var pendingAfterSheetDismiss: (() -> Void)? = nil
     @State private var accountPendingDelete: ShopeeAccount? = nil
@@ -34,7 +38,32 @@ struct ContentView: View {
                     viewModel.onActivationCompleted()
                 })
             } else {
-                mainHomeBody
+                TabView(selection: $selectedTab) {
+                    mainHomeBody
+                        .tabItem {
+                            Image(systemName: "house.fill")
+                            Text("Trang chủ")
+                        }
+                        .tag(0)
+
+                    SettingsTabView(
+                        appVersion: appVersion,
+                        totalAccounts: viewModel.accounts.count,
+                        totalGroups: viewModel.availableGroups.count,
+                        financeSettings: viewModel.financeSettings,
+                        phoneSignConfig: viewModel.phoneSignConfig,
+                        phoneSignTestStatus: viewModel.phoneSignTestStatus,
+                        onSaveFinance: { cfg in viewModel.saveFinanceSettings(cfg) },
+                        onSavePhoneSign: { cfg in viewModel.savePhoneSignConfig(cfg) },
+                        onTestPhoneSign: { cfg in viewModel.testPhoneSignConnection(cfg) }
+                    )
+                    .tabItem {
+                        Image(systemName: "gearshape.fill")
+                        Text("Cài đặt")
+                    }
+                    .tag(1)
+                }
+                .accentColor(AppTheme.shopeeOrange)
             }
         }
         .overlay(toastOverlay, alignment: .bottom)
@@ -48,6 +77,7 @@ struct ContentView: View {
                 VStack(spacing: 12) {
                     headerSection
                     marketFilterBar
+                    groupFilterBar
                     dateSelectorCard
                     totalCommissionCard
                     actionButtonsRow
@@ -82,6 +112,8 @@ struct ContentView: View {
                     currentReportDate: viewModel.selectedReportDate,
                     existingDetail: nil,
                     defaultRegion: viewModel.selectedMarketFilter,
+                    availableGroups: viewModel.availableGroups,
+                    defaultGroup: viewModel.activeGroupForNewAccount,
                     onDismiss: { activeSheet = nil },
                     onOpenShopeeLogin: { region in
                         pendingAfterSheetDismiss = {
@@ -91,6 +123,7 @@ struct ContentView: View {
                     },
                     onImportTxtFile: {
                         pendingAfterSheetDismiss = {
+                            viewModel.sheetSyncStatus = ""
                             activeSheet = .importTxt
                         }
                         activeSheet = nil
@@ -108,6 +141,8 @@ struct ContentView: View {
                     currentReportDate: viewModel.selectedReportDate,
                     existingDetail: currentDetail,
                     defaultRegion: account.region,
+                    availableGroups: viewModel.availableGroups,
+                    defaultGroup: account.groupName,
                     onDismiss: { activeSheet = nil },
                     onOpenShopeeLogin: { region in
                         pendingAfterSheetDismiss = {
@@ -117,6 +152,7 @@ struct ContentView: View {
                     },
                     onImportTxtFile: {
                         pendingAfterSheetDismiss = {
+                            viewModel.sheetSyncStatus = ""
                             activeSheet = .importTxt
                         }
                         activeSheet = nil
@@ -140,21 +176,26 @@ struct ContentView: View {
             case .importTxt:
                 ImportTxtSheet(
                     initialRegion: viewModel.selectedMarketFilter,
+                    availableGroups: viewModel.availableGroups,
+                    initialGroupFilter: viewModel.selectedGroupFilter,
                     initialSheetConfig: viewModel.googleSheetConfig,
+                    loadSheetConfigForGroup: { grp in viewModel.loadSheetConfigForGroup(grp) },
                     isSyncingSheet: viewModel.isSyncingSheet,
                     sheetSyncStatus: viewModel.sheetSyncStatus,
                     onDismiss: { activeSheet = nil },
-                    onConfirmSelectFile: { region in
+                    onConfirmSelectFile: { region, group in
                         pendingAfterSheetDismiss = {
                             viewModel.pendingImportRegion = region
+                            viewModel.pendingImportGroup = group
                             viewModel.isShowingFileImporter = true
                         }
                         activeSheet = nil
                     },
-                    onSyncGoogleSheet: { cfg, region in
+                    onSyncGoogleSheet: { cfg, region, groupFilter in
                         viewModel.syncCredentialsFromGoogleSheet(
                             config: cfg,
-                            targetRegionForNew: region
+                            targetRegionForNew: region,
+                            targetGroupFilter: groupFilter
                         ) { ok, _ in
                             if ok {
                                 activeSheet = nil
@@ -191,6 +232,16 @@ struct ContentView: View {
                         viewModel.savePhoneSignConfig(cfg)
                         activeSheet = nil
                     },
+                    onDismiss: { activeSheet = nil }
+                )
+
+            case .manageGroups:
+                ManageGroupsSheet(
+                    groups: viewModel.availableGroups,
+                    countForGroup: { grp in viewModel.marketAccountCount(forGroup: grp) },
+                    onCreateGroup: { name in viewModel.createGroup(name) },
+                    onRenameGroup: { oldName, newName in viewModel.renameGroup(oldName: oldName, to: newName) },
+                    onDeleteGroup: { name in viewModel.deleteGroup(name) },
                     onDismiss: { activeSheet = nil }
                 )
             }
@@ -250,7 +301,7 @@ struct ContentView: View {
     // MARK: - Sections
 
     private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.10"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.11"
     }
 
     private var headerSection: some View {
@@ -269,8 +320,7 @@ struct ContentView: View {
 
             HStack(spacing: 8) {
                 Button(action: {
-                    viewModel.phoneSignTestStatus = ""
-                    activeSheet = .phoneSignSettings
+                    selectedTab = 1
                 }) {
                     Image(systemName: "slider.horizontal.3")
                         .font(.system(size: 18, weight: .semibold))
@@ -308,6 +358,59 @@ struct ContentView: View {
                             .background(isSelected ? AppTheme.shopeeOrange : AppTheme.pillUnselected)
                             .cornerRadius(16)
                     }
+                }
+            }
+        }
+    }
+
+    private var groupFilterBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                let allSelected = viewModel.selectedGroupFilter == AccountGroups.allFilter
+                Button(action: { viewModel.setGroupFilter(AccountGroups.allFilter) }) {
+                    Text("Tất cả (\(viewModel.marketAccountsCount))")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundColor(allSelected ? .white : AppTheme.textPrimaryDark)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .background(allSelected ? Color(red: 0.12, green: 0.16, blue: 0.22) : Color.white)
+                        .cornerRadius(14)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14)
+                                .stroke(allSelected ? Color.clear : Color.gray.opacity(0.28), lineWidth: 1)
+                        )
+                }
+
+                ForEach(viewModel.availableGroups, id: \.self) { grp in
+                    let isSelected = viewModel.selectedGroupFilter == grp
+                    let cnt = viewModel.marketAccountCount(forGroup: grp)
+                    Button(action: { viewModel.setGroupFilter(grp) }) {
+                        Text("\(grp) (\(cnt))")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(isSelected ? .white : AppTheme.textPrimaryDark)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .background(isSelected ? Color(red: 0.12, green: 0.16, blue: 0.22) : Color.white)
+                            .cornerRadius(14)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14)
+                                    .stroke(isSelected ? Color.clear : Color.gray.opacity(0.28), lineWidth: 1)
+                            )
+                    }
+                }
+
+                Button(action: { activeSheet = .manageGroups }) {
+                    Text("+ Nhóm")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundColor(AppTheme.shopeeOrange)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(AppTheme.shopeeOrangeLight)
+                        .cornerRadius(14)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14)
+                                .stroke(AppTheme.shopeeOrange.opacity(0.5), lineWidth: 1)
+                        )
                 }
             }
         }
@@ -383,11 +486,22 @@ struct ContentView: View {
         let totalCommission = viewModel.summaryReport?.totalCommission ?? 0
         let totalAccounts = viewModel.summaryReport?.totalAccounts ?? viewModel.filteredAccounts.count
         let lastUpdated = viewModel.summaryReport?.lastUpdatedTime ?? ""
-        let currency = viewModel.selectedMarketFilter.currencySymbol
+        let region = viewModel.selectedMarketFilter
+        let currency = region.currencySymbol
+        let fin = viewModel.financeSettings
+        let netVnd = fin.netVnd(localAmount: totalCommission, region: region)
+        let grossVnd = fin.grossVnd(localAmount: totalCommission, region: region)
         let formattedCommission = viewModel.isAmountVisible
             ? "\(AppFormatters.formatDots(totalCommission)) \(currency)"
             : "•••••••• \(currency)"
-        let footerText = "\(totalAccounts) tài khoản" + (lastUpdated.isEmpty ? "" : " ▪ Cập nhật \(lastUpdated)")
+        let formattedNetVnd = viewModel.isAmountVisible
+            ? "\(AppFormatters.formatDots(netVnd)) VNĐ"
+            : "•••••••• VNĐ"
+        let formattedGrossVnd = viewModel.isAmountVisible
+            ? "\(AppFormatters.formatDots(grossVnd)) VNĐ"
+            : "•••••••• VNĐ"
+        let groupSuffix = viewModel.selectedGroupFilter == AccountGroups.allFilter ? "" : " • \(viewModel.selectedGroupFilter)"
+        let footerText = "\(totalAccounts) tài khoản\(groupSuffix)" + (lastUpdated.isEmpty ? "" : " ▪ Cập nhật \(lastUpdated)")
 
         return VStack(alignment: .leading, spacing: 6) {
             Text("TỔNG HOA HỒNG CHUYỂN ĐỔI")
@@ -404,6 +518,33 @@ struct ContentView: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
                 .padding(.top, 4)
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text("Thực nhận (\(fin.formattedSharePercent))")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(Color.white.opacity(0.92))
+                    Spacer()
+                    Text(formattedNetVnd)
+                        .font(.system(size: 17, weight: .heavy))
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                }
+
+                if region != .vn {
+                    Text("Quy đổi gốc: \(formattedGrossVnd) (1 \(currency) = \(fin.formattedRate(region)) đ)")
+                        .font(.system(size: 11))
+                        .foregroundColor(Color.white.opacity(0.82))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(Color.white.opacity(0.16))
+            .cornerRadius(12)
+            .padding(.top, 4)
 
             Rectangle()
                 .fill(Color.white.opacity(0.25))
@@ -611,12 +752,14 @@ struct ContentView: View {
                 .background(Color.white)
                 .cornerRadius(16)
             } else {
+                let showGroupBadge = viewModel.selectedGroupFilter == AccountGroups.allFilter && viewModel.availableGroups.count > 1
                 ForEach(viewModel.displayedAccounts) { account in
                     AccountItemCardView(
                         account: account,
                         detail: viewModel.detailForAccount(account.id),
                         isAmountVisible: viewModel.isAmountVisible,
                         isBusy: viewModel.busyAccountId == account.id,
+                        showGroupBadge: showGroupBadge,
                         onTap: {
                             viewModel.openAccountHistory(account)
                             activeSheet = .accountHistory(account)
@@ -651,9 +794,253 @@ struct ContentView: View {
                 .background(Color.black.opacity(0.82))
                 .cornerRadius(12)
                 .padding(.horizontal, 20)
-                .padding(.bottom, 22)
+                .padding(.bottom, 64)
                 .transition(.opacity)
         }
+    }
+}
+
+private struct SettingsTabView: View {
+    let appVersion: String
+    let totalAccounts: Int
+    let totalGroups: Int
+    let financeSettings: FinanceSettingsConfig
+    let phoneSignConfig: PhoneSignConfig
+    let phoneSignTestStatus: String
+    let onSaveFinance: (FinanceSettingsConfig) -> Void
+    let onSavePhoneSign: (PhoneSignConfig) -> Void
+    let onTestPhoneSign: (PhoneSignConfig) -> Void
+
+    @State private var shareStr: String
+    @State private var phRateStr: String
+    @State private var idRateStr: String
+    @State private var myRateStr: String
+
+    @State private var signEnabled: Bool
+    @State private var signUrl: String
+    @State private var signApiKey: String
+
+    init(
+        appVersion: String,
+        totalAccounts: Int,
+        totalGroups: Int,
+        financeSettings: FinanceSettingsConfig,
+        phoneSignConfig: PhoneSignConfig,
+        phoneSignTestStatus: String,
+        onSaveFinance: @escaping (FinanceSettingsConfig) -> Void,
+        onSavePhoneSign: @escaping (PhoneSignConfig) -> Void,
+        onTestPhoneSign: @escaping (PhoneSignConfig) -> Void
+    ) {
+        self.appVersion = appVersion
+        self.totalAccounts = totalAccounts
+        self.totalGroups = totalGroups
+        self.financeSettings = financeSettings
+        self.phoneSignConfig = phoneSignConfig
+        self.phoneSignTestStatus = phoneSignTestStatus
+        self.onSaveFinance = onSaveFinance
+        self.onSavePhoneSign = onSavePhoneSign
+        self.onTestPhoneSign = onTestPhoneSign
+
+        _shareStr = State(initialValue: Self.cleanNumber(financeSettings.sharePercent))
+        _phRateStr = State(initialValue: Self.cleanNumber(financeSettings.phRateVnd))
+        _idRateStr = State(initialValue: Self.cleanNumber(financeSettings.idRateVnd))
+        _myRateStr = State(initialValue: Self.cleanNumber(financeSettings.myRateVnd))
+        _signEnabled = State(initialValue: phoneSignConfig.enabled)
+        _signUrl = State(initialValue: phoneSignConfig.baseUrl)
+        _signApiKey = State(initialValue: phoneSignConfig.apiKey)
+    }
+
+    private static func cleanNumber(_ val: Double) -> String {
+        if val.truncatingRemainder(dividingBy: 1.0) == 0 {
+            return "\(Int(val))"
+        }
+        var s = String(format: "%.2f", val)
+        while s.hasSuffix("0") { s.removeLast() }
+        if s.hasSuffix(".") { s.removeLast() }
+        return s
+    }
+
+    private func dismissKeyboard() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+
+    private func parsePositive(_ raw: String, fallback: Double) -> Double {
+        let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: ",", with: ".")
+        if let v = Double(normalized), v > 0 { return v }
+        return fallback
+    }
+
+    private var previewLine: String {
+        let share = min(max(parsePositive(shareStr, fallback: financeSettings.sharePercent), 0.1), 100.0)
+        let phRate = parsePositive(phRateStr, fallback: financeSettings.phRateVnd)
+        let sampleNet = Int64((1000.0 * phRate * (share / 100.0)).rounded())
+        let shareTxt = Self.cleanNumber(share)
+        return "🇻🇳 Việt Nam cố định 1 VNĐ • VD: 1.000 ₱ × \(Self.cleanNumber(phRate)) × \(shareTxt)% = \(AppFormatters.formatDots(sampleNet)) VNĐ"
+    }
+
+    var body: some View {
+        NavigationView {
+            Form {
+                Section(
+                    header: Text("Tỷ lệ hoa hồng tôi nhận được"),
+                    footer: Text(previewLine)
+                ) {
+                    HStack {
+                        Text("Tỷ lệ thực nhận (%)")
+                            .font(.system(size: 14))
+                        Spacer()
+                        TextField("63", text: $shareStr)
+                            .keyboardType(.decimalPad)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 90)
+                        Text("%")
+                            .foregroundColor(AppTheme.textSecondaryGray)
+                    }
+                }
+
+                Section(header: Text("Tỷ giá quy đổi sang VNĐ")) {
+                    HStack {
+                        Text("🇵🇭 Philippines (1 ₱)")
+                            .font(.system(size: 14))
+                        Spacer()
+                        TextField("440", text: $phRateStr)
+                            .keyboardType(.decimalPad)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 100)
+                        Text("VNĐ")
+                            .font(.system(size: 12))
+                            .foregroundColor(AppTheme.textSecondaryGray)
+                    }
+
+                    HStack {
+                        Text("🇮🇩 Indonesia (1 Rp)")
+                            .font(.system(size: 14))
+                        Spacer()
+                        TextField("1.6", text: $idRateStr)
+                            .keyboardType(.decimalPad)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 100)
+                        Text("VNĐ")
+                            .font(.system(size: 12))
+                            .foregroundColor(AppTheme.textSecondaryGray)
+                    }
+
+                    HStack {
+                        Text("🇲🇾 Malaysia (1 RM)")
+                            .font(.system(size: 14))
+                        Spacer()
+                        TextField("5800", text: $myRateStr)
+                            .keyboardType(.decimalPad)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 100)
+                        Text("VNĐ")
+                            .font(.system(size: 12))
+                            .foregroundColor(AppTheme.textSecondaryGray)
+                    }
+
+                    HStack(spacing: 10) {
+                        Button(action: {
+                            dismissKeyboard()
+                            let cfg = FinanceSettingsConfig(
+                                sharePercent: min(max(parsePositive(shareStr, fallback: 63.0), 0.1), 100.0),
+                                phRateVnd: parsePositive(phRateStr, fallback: 440.0),
+                                idRateVnd: parsePositive(idRateStr, fallback: 1.6),
+                                myRateVnd: parsePositive(myRateStr, fallback: 5800.0)
+                            )
+                            onSaveFinance(cfg)
+                        }) {
+                            Text("Lưu tỷ giá & %")
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundColor(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .background(AppTheme.shopeeOrange)
+                                .cornerRadius(10)
+                        }
+                        .buttonStyle(.borderless)
+
+                        Button(action: {
+                            dismissKeyboard()
+                            let def = FinanceSettingsConfig()
+                            shareStr = "63"
+                            phRateStr = "440"
+                            idRateStr = "1.6"
+                            myRateStr = "5800"
+                            onSaveFinance(def)
+                        }) {
+                            Text("Mặc định")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(AppTheme.textPrimaryDark)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .background(Color.gray.opacity(0.14))
+                                .cornerRadius(10)
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                    .padding(.vertical, 4)
+                }
+
+                Section(
+                    header: Text("Ký số anti-bot (PhoneSign)"),
+                    footer: Text("Gọi trực tiếp Shopee trước (~200ms). Chỉ gọi PhoneSign dự phòng khi dính 418 để không làm chậm đồng bộ.")
+                ) {
+                    Toggle("Bật dự phòng PhoneSign (chống 418)", isOn: $signEnabled)
+                        .tint(AppTheme.shopeeOrange)
+
+                    TextField("URL Gateway", text: $signUrl)
+                        .autocapitalization(.none)
+                        .disableAutocorrection(true)
+
+                    TextField("X-API-Key", text: $signApiKey)
+                        .autocapitalization(.none)
+                        .disableAutocorrection(true)
+
+                    HStack(spacing: 10) {
+                        Button("Test kết nối") {
+                            onTestPhoneSign(PhoneSignConfig(enabled: signEnabled, baseUrl: signUrl, apiKey: signApiKey))
+                        }
+                        .buttonStyle(.borderless)
+                        .foregroundColor(AppTheme.shopeeOrange)
+
+                        Spacer()
+
+                        Button("Lưu PhoneSign") {
+                            dismissKeyboard()
+                            onSavePhoneSign(PhoneSignConfig(enabled: signEnabled, baseUrl: signUrl, apiKey: signApiKey))
+                        }
+                        .buttonStyle(.borderless)
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundColor(AppTheme.shopeeOrange)
+                    }
+
+                    if !phoneSignTestStatus.isEmpty {
+                        Text(phoneSignTestStatus)
+                            .font(.system(size: 12))
+                            .foregroundColor(phoneSignTestStatus.contains("OK") ? .green : AppTheme.shopeeRed)
+                    }
+                }
+
+                Section(header: Text("Thông tin")) {
+                    HStack {
+                        Text("Phiên bản")
+                        Spacer()
+                        Text("v\(appVersion)")
+                            .foregroundColor(AppTheme.textSecondaryGray)
+                    }
+                    HStack {
+                        Text("Tổng tài khoản / nhóm")
+                        Spacer()
+                        Text("\(totalAccounts) TK • \(totalGroups) nhóm")
+                            .foregroundColor(AppTheme.textSecondaryGray)
+                    }
+                }
+            }
+            .navigationTitle("Cài Đặt")
+            .navigationBarTitleDisplayMode(.inline)
+        }
+        .navigationViewStyle(.stack)
     }
 }
 
@@ -733,11 +1120,115 @@ private struct PhoneSignSettingsSheet: View {
     }
 }
 
+private struct ManageGroupsSheet: View {
+    let groups: [String]
+    let countForGroup: (String) -> Int
+    let onCreateGroup: (String) -> Bool
+    let onRenameGroup: (String, String) -> Bool
+    let onDeleteGroup: (String) -> Void
+    let onDismiss: () -> Void
+
+    @State private var newGroupName: String = ""
+    @State private var renamingGroup: String? = nil
+    @State private var renameText: String = ""
+
+    var body: some View {
+        NavigationView {
+            Form {
+                Section(header: Text("Tạo nhóm mới")) {
+                    HStack(spacing: 8) {
+                        TextField("VD: Nhóm 2, Team B...", text: $newGroupName)
+                            .autocapitalization(.words)
+                        Button("Thêm") {
+                            if onCreateGroup(newGroupName) {
+                                newGroupName = ""
+                            }
+                        }
+                        .buttonStyle(.borderless)
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(
+                            newGroupName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                ? AppTheme.shopeeOrange.opacity(0.45)
+                                : AppTheme.shopeeOrange
+                        )
+                        .cornerRadius(8)
+                        .disabled(newGroupName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+
+                Section(
+                    header: Text("Danh sách nhóm"),
+                    footer: Text("Xóa nhóm chỉ chuyển tài khoản về \"Mặc định\", không xóa tài khoản.")
+                ) {
+                    ForEach(groups, id: \.self) { grp in
+                        if renamingGroup == grp {
+                            HStack(spacing: 8) {
+                                TextField("Tên nhóm", text: $renameText)
+                                Button("Lưu") {
+                                    if onRenameGroup(grp, renameText) {
+                                        renamingGroup = nil
+                                    }
+                                }
+                                .buttonStyle(.borderless)
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundColor(AppTheme.shopeeOrange)
+                            }
+                        } else {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(grp)
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundColor(AppTheme.textPrimaryDark)
+                                    Text("\(countForGroup(grp)) TK ở thị trường hiện tại")
+                                        .font(.system(size: 12))
+                                        .foregroundColor(AppTheme.textSecondaryGray)
+                                }
+                                Spacer()
+                                if grp != AccountGroups.defaultGroup {
+                                    Button(action: {
+                                        renamingGroup = grp
+                                        renameText = grp
+                                    }) {
+                                        Image(systemName: "pencil")
+                                            .foregroundColor(AppTheme.textSecondaryGray)
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .padding(.trailing, 8)
+
+                                    Button(action: { onDeleteGroup(grp) }) {
+                                        Image(systemName: "trash")
+                                            .foregroundColor(AppTheme.shopeeRed)
+                                    }
+                                    .buttonStyle(.borderless)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Quản lý Nhóm")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("Xong", action: onDismiss)
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundColor(AppTheme.shopeeOrange)
+                }
+            }
+        }
+        .navigationViewStyle(.stack)
+    }
+}
+
 private struct AccountItemCardView: View {
     let account: ShopeeAccount
     let detail: AccountCommissionDetail?
     let isAmountVisible: Bool
     let isBusy: Bool
+    let showGroupBadge: Bool
     let onTap: () -> Void
     let onGetCookie: () -> Void
     let onFetchVideoClick: () -> Void
@@ -861,6 +1352,17 @@ private struct AccountItemCardView: View {
                         .padding(.horizontal, 6)
                         .padding(.vertical, 3)
                         .background(Color(red: 0.86, green: 0.92, blue: 1.0))
+                        .cornerRadius(5)
+                }
+
+                if showGroupBadge {
+                    Text(account.groupName)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(Color(red: 0.22, green: 0.25, blue: 0.32))
+                        .lineLimit(1)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(Color(red: 0.95, green: 0.96, blue: 0.97))
                         .cornerRadius(5)
                 }
 

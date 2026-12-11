@@ -41,6 +41,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.shopeeafftracker.data.model.AccountGroups
 import com.example.shopeeafftracker.data.model.GoogleSheetSyncConfig
 import com.example.shopeeafftracker.data.model.ShopeeRegion
 import com.example.shopeeafftracker.ui.theme.ShopeeOrange
@@ -52,16 +53,36 @@ import com.example.shopeeafftracker.ui.theme.TextSecondaryGray
 @Composable
 fun ImportTxtDialog(
     initialRegion: ShopeeRegion = ShopeeRegion.VN,
+    availableGroups: List<String> = listOf(AccountGroups.DEFAULT_GROUP),
+    initialGroupFilter: String = AccountGroups.ALL_FILTER,
     initialSheetConfig: GoogleSheetSyncConfig = GoogleSheetSyncConfig(),
+    loadSheetConfigForGroup: (String) -> GoogleSheetSyncConfig = { initialSheetConfig },
     isSyncingSheet: Boolean = false,
     sheetSyncStatus: String = "",
     onDismiss: () -> Unit,
-    onConfirmSelectFile: (ShopeeRegion) -> Unit,
-    onSyncGoogleSheet: (GoogleSheetSyncConfig, ShopeeRegion) -> Unit
+    onConfirmSelectFile: (ShopeeRegion, String) -> Unit,
+    onSyncGoogleSheet: (GoogleSheetSyncConfig, ShopeeRegion, String) -> Unit
 ) {
     var activeTab by remember { mutableIntStateOf(0) } // 0 = Google Sheet, 1 = File .TXT
     var selectedRegion by remember { mutableStateOf(initialRegion) }
     var regionDropdownExpanded by remember { mutableStateOf(false) }
+
+    val concreteGroups = remember(availableGroups) {
+        (listOf(AccountGroups.DEFAULT_GROUP) + availableGroups)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && it != AccountGroups.ALL_FILTER }
+            .distinct()
+    }
+    var selectedTxtGroup by remember {
+        mutableStateOf(
+            if (initialGroupFilter == AccountGroups.ALL_FILTER) AccountGroups.DEFAULT_GROUP
+            else initialGroupFilter
+        )
+    }
+    var txtGroupExpanded by remember { mutableStateOf(false) }
+
+    var selectedSheetGroup by remember { mutableStateOf(initialGroupFilter) }
+    var sheetGroupExpanded by remember { mutableStateOf(false) }
 
     var sheetUrl by remember { mutableStateOf(initialSheetConfig.sheetUrl) }
     var defaultPass by remember { mutableStateOf(initialSheetConfig.defaultPassword) }
@@ -82,7 +103,6 @@ fun ImportTxtDialog(
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
             ) {
-                // Mode tabs: Google Sheet vs File .TXT
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -115,6 +135,60 @@ fun ImportTxtDialog(
                 Spacer(modifier = Modifier.height(12.dp))
 
                 if (activeTab == 0) {
+                    Text(
+                        text = "Nhóm áp dụng:",
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+
+                    ExposedDropdownMenuBox(
+                        expanded = sheetGroupExpanded,
+                        onExpandedChange = { if (!isSyncingSheet) sheetGroupExpanded = !sheetGroupExpanded },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OutlinedTextField(
+                            value = if (selectedSheetGroup == AccountGroups.ALL_FILTER) "Tất cả các nhóm" else selectedSheetGroup,
+                            onValueChange = {},
+                            readOnly = true,
+                            enabled = !isSyncingSheet,
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = sheetGroupExpanded) },
+                            modifier = Modifier.menuAnchor().fillMaxWidth(),
+                            colors = ExposedDropdownMenuDefaults.outlinedTextFieldColors()
+                        )
+                        ExposedDropdownMenu(
+                            expanded = sheetGroupExpanded,
+                            onDismissRequest = { sheetGroupExpanded = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Tất cả các nhóm") },
+                                onClick = {
+                                    selectedSheetGroup = AccountGroups.ALL_FILTER
+                                    val cfg = loadSheetConfigForGroup(AccountGroups.ALL_FILTER)
+                                    sheetUrl = cfg.sheetUrl
+                                    defaultPass = cfg.defaultPassword
+                                    onlyExisting = cfg.onlyExisting
+                                    sheetGroupExpanded = false
+                                }
+                            )
+                            concreteGroups.forEach { grp ->
+                                DropdownMenuItem(
+                                    text = { Text(grp) },
+                                    onClick = {
+                                        selectedSheetGroup = grp
+                                        val cfg = loadSheetConfigForGroup(grp)
+                                        sheetUrl = cfg.sheetUrl
+                                        defaultPass = cfg.defaultPassword
+                                        onlyExisting = cfg.onlyExisting
+                                        sheetGroupExpanded = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
                     OutlinedTextField(
                         value = sheetUrl,
                         onValueChange = { sheetUrl = it },
@@ -211,8 +285,46 @@ fun ImportTxtDialog(
                     }
 
                     Spacer(modifier = Modifier.height(10.dp))
+
                     Text(
-                        text = "Định dạng mỗi dòng TXT:\n• name|cookie\n• name|cookie|PH\n• name|cookie|PH|user|pass\n• name||PH|user|pass (để Get Cookie)",
+                        text = "Nhóm tài khoản:",
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    ExposedDropdownMenuBox(
+                        expanded = txtGroupExpanded,
+                        onExpandedChange = { txtGroupExpanded = !txtGroupExpanded },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OutlinedTextField(
+                            value = selectedTxtGroup,
+                            onValueChange = {},
+                            readOnly = true,
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = txtGroupExpanded) },
+                            modifier = Modifier.menuAnchor().fillMaxWidth(),
+                            colors = ExposedDropdownMenuDefaults.outlinedTextFieldColors()
+                        )
+                        ExposedDropdownMenu(
+                            expanded = txtGroupExpanded,
+                            onDismissRequest = { txtGroupExpanded = false }
+                        ) {
+                            concreteGroups.forEach { grp ->
+                                DropdownMenuItem(
+                                    text = { Text(grp) },
+                                    onClick = {
+                                        selectedTxtGroup = grp
+                                        txtGroupExpanded = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = "Định dạng mỗi dòng TXT:\n• name|cookie\n• name|cookie|PH\n• name|cookie|PH|user|pass\n• name|cookie|PH|user|pass|Nhóm",
                         fontSize = 12.sp,
                         color = Color.Gray
                     )
@@ -229,7 +341,8 @@ fun ImportTxtDialog(
                                 defaultPassword = defaultPass.trim(),
                                 onlyExisting = onlyExisting
                             ),
-                            selectedRegion
+                            selectedRegion,
+                            selectedSheetGroup
                         )
                     },
                     enabled = !isSyncingSheet && sheetUrl.isNotBlank(),
@@ -249,7 +362,7 @@ fun ImportTxtDialog(
                 }
             } else {
                 Button(
-                    onClick = { onConfirmSelectFile(selectedRegion) },
+                    onClick = { onConfirmSelectFile(selectedRegion, selectedTxtGroup) },
                     colors = ButtonDefaults.buttonColors(containerColor = ShopeeOrange)
                 ) {
                     Text("📁 Chọn File .TXT", fontWeight = FontWeight.Bold, color = Color.White)
