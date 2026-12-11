@@ -171,7 +171,21 @@ class ShopeeRepository(
             return stripped.ifEmpty { "0" }
         }
 
+        // Batch zero-padding equivalence: MYPH4084 ("4084") <-> PH484 ("484"), MYPH4001 <-> PH401, etc.
+        fun batchNumberVariants(numKey: String): List<String> {
+            val out = ArrayList<String>(2)
+            if (numKey.length == 4 && numKey[1] == '0') {
+                out.add("${numKey[0]}${numKey.substring(2)}")
+            } else if (numKey.length == 5 && numKey[1] == '0' && numKey[2] == '0') {
+                out.add("${numKey[0]}${numKey.substring(3)}")
+            } else if (numKey.length == 3) {
+                out.add("${numKey[0]}0${numKey.substring(1)}")
+            }
+            return out
+        }
+
         // Index per region so an empty MY cell in one row never shadows a filled MY cell
+        val allSheetNumKeys = HashSet<String>()
         val byExactCode = HashMap<ShopeeRegion, HashMap<String, String>>()
         val byCoreCode = HashMap<ShopeeRegion, HashMap<String, String>>()
         val byNumKey = HashMap<ShopeeRegion, HashMap<String, String>>()
@@ -183,6 +197,7 @@ class ShopeeRepository(
             val normCode = row.code.trim().uppercase(Locale.US)
             val core = extractCoreCode(normCode)
             val numKey = extractTrailingNumber(normCode)
+            if (numKey.length >= 2) allSheetNumKeys.add(numKey)
 
             for ((reg, user) in row.usersByRegion) {
                 if (normCode.isNotEmpty()) {
@@ -227,12 +242,27 @@ class ShopeeRepository(
             val lowerName = acc.name.trim().lowercase(Locale.US)
             val digitsOnly = acc.name.filter { it.isDigit() }
 
-            val matchedUser = byExactCode[acc.region]?.get(normName)
+            var matchedVariantNum = ""
+            var matchedUser = byExactCode[acc.region]?.get(normName)
                 ?: byCoreCode[acc.region]?.get(core)
                 ?: byNumKey[acc.region]?.get(numKey)
-                ?: byUsername[acc.region]?.get(lowerName)
-                ?: byCrossRowUser[acc.region]?.get(lowerName)
-                ?: (if (digitsOnly.length >= 6) byAffId[acc.region]?.get(digitsOnly) else null)
+
+            if (matchedUser == null && numKey.isNotEmpty() && !allSheetNumKeys.contains(numKey)) {
+                for (variant in batchNumberVariants(numKey)) {
+                    val found = byNumKey[acc.region]?.get(variant) ?: byCoreCode[acc.region]?.get(variant)
+                    if (found != null) {
+                        matchedUser = found
+                        matchedVariantNum = variant
+                        break
+                    }
+                }
+            }
+
+            if (matchedUser == null) {
+                matchedUser = byUsername[acc.region]?.get(lowerName)
+                    ?: byCrossRowUser[acc.region]?.get(lowerName)
+                    ?: (if (digitsOnly.length >= 6) byAffId[acc.region]?.get(digitsOnly) else null)
+            }
 
             if (!matchedUser.isNullOrBlank()) {
                 updates.add(Triple(acc.id, matchedUser, parsed.defaultPassword))
@@ -241,6 +271,7 @@ class ShopeeRepository(
                     matchedKeysForNew.add(normName)
                     if (core.length >= 2) matchedKeysForNew.add(core)
                     if (numKey.length >= 2) matchedKeysForNew.add(numKey)
+                    if (matchedVariantNum.length >= 2) matchedKeysForNew.add(matchedVariantNum)
                     matchedKeysForNew.add(matchedUser.lowercase(Locale.US))
                 }
             } else {

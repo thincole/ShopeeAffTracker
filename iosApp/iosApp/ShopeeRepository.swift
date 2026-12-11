@@ -127,7 +127,22 @@ final class ShopeeRepository: @unchecked Sendable {
             return stripped.isEmpty ? "0" : stripped
         }
 
+        // Batch zero-padding equivalence: MYPH4084 ("4084") <-> PH484 ("484"), MYPH4001 <-> PH401, etc.
+        func batchNumberVariants(_ numKey: String) -> [String] {
+            let chars = Array(numKey)
+            var out: [String] = []
+            if chars.count == 4 && chars[1] == "0" {
+                out.append(String([chars[0], chars[2], chars[3]]))
+            } else if chars.count == 5 && chars[1] == "0" && chars[2] == "0" {
+                out.append(String([chars[0], chars[3], chars[4]]))
+            } else if chars.count == 3 {
+                out.append(String([chars[0], "0", chars[1], chars[2]]))
+            }
+            return out
+        }
+
         // Index per region so an empty MY cell never shadows a filled MY cell
+        var allSheetNumKeys: Set<String> = []
         var byExactCode: [ShopeeRegion: [String: String]] = [:]
         var byCoreCode: [ShopeeRegion: [String: String]] = [:]
         var byNumKey: [ShopeeRegion: [String: String]] = [:]
@@ -139,6 +154,7 @@ final class ShopeeRepository: @unchecked Sendable {
             let normCode = row.code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
             let core = extractCoreCode(normCode)
             let numKey = extractTrailingNumber(normCode)
+            if numKey.count >= 2 { allSheetNumKeys.insert(numKey) }
 
             for (reg, user) in row.usersByRegion {
                 if !normCode.isEmpty {
@@ -198,9 +214,20 @@ final class ShopeeRepository: @unchecked Sendable {
             let digitsOnly = String(acc.name.filter { $0.isNumber })
 
             let reg = acc.region
+            var matchedVariantNum = ""
             var matchedUser: String? = byExactCode[reg]?[normName]
             if matchedUser == nil { matchedUser = byCoreCode[reg]?[core] }
             if matchedUser == nil { matchedUser = byNumKey[reg]?[numKey] }
+            if matchedUser == nil && !numKey.isEmpty && !allSheetNumKeys.contains(numKey) {
+                for variant in batchNumberVariants(numKey) {
+                    let found = byNumKey[reg]?[variant] ?? byCoreCode[reg]?[variant]
+                    if let f = found {
+                        matchedUser = f
+                        matchedVariantNum = variant
+                        break
+                    }
+                }
+            }
             if matchedUser == nil { matchedUser = byUsername[reg]?[lowerName] }
             if matchedUser == nil { matchedUser = byCrossRowUser[reg]?[lowerName] }
             if matchedUser == nil && digitsOnly.count >= 6 {
@@ -214,6 +241,7 @@ final class ShopeeRepository: @unchecked Sendable {
                     matchedKeysForNew.insert(normName)
                     if core.count >= 2 { matchedKeysForNew.insert(core) }
                     if numKey.count >= 2 { matchedKeysForNew.insert(numKey) }
+                    if matchedVariantNum.count >= 2 { matchedKeysForNew.insert(matchedVariantNum) }
                     matchedKeysForNew.insert(user.lowercased())
                 }
             } else {
