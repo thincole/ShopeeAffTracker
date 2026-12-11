@@ -503,9 +503,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             val result = repository.syncCredentialsFromGoogleSheet(
-                sheetUrl = config.sheetUrl,
-                passwordOverride = config.defaultPassword,
-                onlyExisting = config.onlyExisting,
+                config = config,
                 targetRegionForNew = targetRegionForNew,
                 targetGroupFilter = targetGroupFilter
             )
@@ -1180,6 +1178,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         addProperty("sheetUrl", cfg.sheetUrl)
                         addProperty("defaultPassword", cfg.defaultPassword)
                         addProperty("onlyExisting", cfg.onlyExisting)
+                        addProperty("codeCol", cfg.codeCol)
+                        addProperty("vnCol", cfg.vnCol)
+                        addProperty("phCol", cfg.phCol)
+                        addProperty("idCol", cfg.idCol)
+                        addProperty("myCol", cfg.myCol)
                     })
                 }
                 root.add("sheetConfigs", sheetsObj)
@@ -1344,7 +1347,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             sheetUrl = so.get("sheetUrl")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
                                 .ifEmpty { GoogleSheetSyncConfig.DEFAULT_GOOGLE_SHEET_URL },
                             defaultPassword = so.get("defaultPassword")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty(),
-                            onlyExisting = so.get("onlyExisting")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: true
+                            onlyExisting = so.get("onlyExisting")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: true,
+                            codeCol = GoogleSheetSyncConfig.normalizeColumnInput(so.get("codeCol")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()),
+                            vnCol = GoogleSheetSyncConfig.normalizeColumnInput(so.get("vnCol")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()),
+                            phCol = GoogleSheetSyncConfig.normalizeColumnInput(so.get("phCol")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()),
+                            idCol = GoogleSheetSyncConfig.normalizeColumnInput(so.get("idCol")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()),
+                            myCol = GoogleSheetSyncConfig.normalizeColumnInput(so.get("myCol")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty())
                         )
                         PhoneSignPrefs.saveSheetConfig(app, cfg, k)
                     }

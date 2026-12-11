@@ -1,6 +1,7 @@
 package com.example.shopeeafftracker.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,6 +15,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -38,7 +41,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.shopeeafftracker.data.model.AccountGroups
@@ -88,6 +95,22 @@ fun ImportTxtDialog(
     var sheetUrl by remember { mutableStateOf(initialSheetConfig.sheetUrl) }
     var defaultPass by remember { mutableStateOf(initialSheetConfig.defaultPassword) }
     var onlyExisting by remember { mutableStateOf(initialSheetConfig.onlyExisting) }
+    var codeCol by remember { mutableStateOf(initialSheetConfig.codeCol) }
+    var vnCol by remember { mutableStateOf(initialSheetConfig.vnCol) }
+    var phCol by remember { mutableStateOf(initialSheetConfig.phCol) }
+    var idCol by remember { mutableStateOf(initialSheetConfig.idCol) }
+    var myCol by remember { mutableStateOf(initialSheetConfig.myCol) }
+
+    fun applyLoadedConfig(cfg: GoogleSheetSyncConfig) {
+        sheetUrl = cfg.sheetUrl
+        defaultPass = cfg.defaultPassword
+        onlyExisting = cfg.onlyExisting
+        codeCol = cfg.codeCol
+        vnCol = cfg.vnCol
+        phCol = cfg.phCol
+        idCol = cfg.idCol
+        myCol = cfg.myCol
+    }
 
     AlertDialog(
         onDismissRequest = { if (!isSyncingSheet) onDismiss() },
@@ -165,10 +188,7 @@ fun ImportTxtDialog(
                                 text = { Text("Tất cả các nhóm") },
                                 onClick = {
                                     selectedSheetGroup = AccountGroups.ALL_FILTER
-                                    val cfg = loadSheetConfigForGroup(AccountGroups.ALL_FILTER)
-                                    sheetUrl = cfg.sheetUrl
-                                    defaultPass = cfg.defaultPassword
-                                    onlyExisting = cfg.onlyExisting
+                                    applyLoadedConfig(loadSheetConfigForGroup(AccountGroups.ALL_FILTER))
                                     sheetGroupExpanded = false
                                 }
                             )
@@ -177,10 +197,7 @@ fun ImportTxtDialog(
                                     text = { Text(grp) },
                                     onClick = {
                                         selectedSheetGroup = grp
-                                        val cfg = loadSheetConfigForGroup(grp)
-                                        sheetUrl = cfg.sheetUrl
-                                        defaultPass = cfg.defaultPassword
-                                        onlyExisting = cfg.onlyExisting
+                                        applyLoadedConfig(loadSheetConfigForGroup(grp))
                                         sheetGroupExpanded = false
                                     }
                                 )
@@ -211,6 +228,91 @@ fun ImportTxtDialog(
                         enabled = !isSyncingSheet,
                         modifier = Modifier.fillMaxWidth()
                     )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFFF9FAFB))
+                            .border(1.dp, Color(0xFFE5E7EB), RoundedCornerShape(10.dp))
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Cột User theo thị trường (trống = tự nhận)",
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp,
+                                color = TextPrimaryDark
+                            )
+                            Text(
+                                text = "Nhập chữ cái cột trên Google Sheet (VD: F, I, L, P)",
+                                fontSize = 11.sp,
+                                color = TextSecondaryGray
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            SheetColumnBox(
+                                label = "🇻🇳 VN",
+                                placeholder = "P",
+                                value = vnCol,
+                                enabled = !isSyncingSheet,
+                                onValueChange = { vnCol = GoogleSheetSyncConfig.normalizeColumnInput(it) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            SheetColumnBox(
+                                label = "🇵🇭 PH",
+                                placeholder = "F",
+                                value = phCol,
+                                enabled = !isSyncingSheet,
+                                onValueChange = { phCol = GoogleSheetSyncConfig.normalizeColumnInput(it) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            SheetColumnBox(
+                                label = "🇮🇩 ID",
+                                placeholder = "L",
+                                value = idCol,
+                                enabled = !isSyncingSheet,
+                                onValueChange = { idCol = GoogleSheetSyncConfig.normalizeColumnInput(it) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            SheetColumnBox(
+                                label = "🇲🇾 MY",
+                                placeholder = "I",
+                                value = myCol,
+                                enabled = !isSyncingSheet,
+                                onValueChange = { myCol = GoogleSheetSyncConfig.normalizeColumnInput(it) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Cột Mã TK (VD: E, trống = tự nhận):",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = TextSecondaryGray,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            SheetColumnBox(
+                                label = null,
+                                placeholder = "E",
+                                value = codeCol,
+                                enabled = !isSyncingSheet,
+                                onValueChange = { codeCol = GoogleSheetSyncConfig.normalizeColumnInput(it) },
+                                modifier = Modifier.width(64.dp)
+                            )
+                        }
+                    }
 
                     Spacer(modifier = Modifier.height(10.dp))
 
@@ -379,7 +481,12 @@ fun ImportTxtDialog(
                             GoogleSheetSyncConfig(
                                 sheetUrl = sheetUrl.trim(),
                                 defaultPassword = defaultPass.trim(),
-                                onlyExisting = onlyExisting
+                                onlyExisting = onlyExisting,
+                                codeCol = GoogleSheetSyncConfig.normalizeColumnInput(codeCol),
+                                vnCol = GoogleSheetSyncConfig.normalizeColumnInput(vnCol),
+                                phCol = GoogleSheetSyncConfig.normalizeColumnInput(phCol),
+                                idCol = GoogleSheetSyncConfig.normalizeColumnInput(idCol),
+                                myCol = GoogleSheetSyncConfig.normalizeColumnInput(myCol)
                             ),
                             selectedRegion,
                             selectedSheetGroup
@@ -415,4 +522,68 @@ fun ImportTxtDialog(
             }
         }
     )
+}
+
+@Composable
+private fun SheetColumnBox(
+    label: String?,
+    placeholder: String,
+    value: String,
+    enabled: Boolean,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        if (!label.isNullOrBlank()) {
+            Text(
+                text = label,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = TextPrimaryDark,
+                maxLines = 1
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(36.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(if (enabled) Color.White else Color(0xFFF3F4F6))
+                .border(
+                    width = 1.dp,
+                    color = if (value.isNotEmpty()) ShopeeOrange else Color(0xFFD1D5DB),
+                    shape = RoundedCornerShape(8.dp)
+                )
+                .padding(horizontal = 4.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            if (value.isEmpty()) {
+                Text(
+                    text = placeholder,
+                    fontSize = 13.sp,
+                    color = Color(0xFF9CA3AF),
+                    textAlign = TextAlign.Center
+                )
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                enabled = enabled,
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+                cursorBrush = SolidColor(ShopeeOrange),
+                textStyle = TextStyle(
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = TextPrimaryDark,
+                    textAlign = TextAlign.Center
+                ),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
 }

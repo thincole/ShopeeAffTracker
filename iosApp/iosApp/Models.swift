@@ -236,12 +236,48 @@ struct GoogleSheetSyncConfig: Equatable {
     var sheetUrl: String = GoogleSheetSyncConfig.defaultSheetUrl
     var defaultPassword: String = ""
     var onlyExisting: Bool = true
+    var codeCol: String = ""
+    var vnCol: String = ""
+    var phCol: String = ""
+    var idCol: String = ""
+    var myCol: String = ""
+
+    static func normalizeColumnInput(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let prefixes = ["CỘT", "COT", "COL"]
+        let seps: Set<Character> = [" ", ":", ".", "-", "_"]
+        let trimSet = CharacterSet(charactersIn: " :.-_")
+        for prefix in prefixes {
+            if s.hasPrefix(prefix), s.count > prefix.count {
+                let nextIdx = s.index(s.startIndex, offsetBy: prefix.count)
+                if seps.contains(s[nextIdx]) {
+                    s = String(s.dropFirst(prefix.count)).trimmingCharacters(in: trimSet)
+                }
+            }
+        }
+        var out = ""
+        for scalar in s.unicodeScalars {
+            let v = scalar.value
+            let isUpper = (v >= 65 && v <= 90)
+            let isDigit = (v >= 48 && v <= 57)
+            if isUpper || isDigit {
+                out.unicodeScalars.append(scalar)
+                if out.count >= 4 { break }
+            }
+        }
+        return out
+    }
 }
 
 enum GoogleSheetPrefs {
     private static let keyUrl = "gsheet_url"
     private static let keyPass = "gsheet_default_pass"
     private static let keyOnlyExisting = "gsheet_only_existing"
+    private static let keyColCode = "gsheet_col_code"
+    private static let keyColVn = "gsheet_col_vn"
+    private static let keyColPh = "gsheet_col_ph"
+    private static let keyColId = "gsheet_col_id"
+    private static let keyColMy = "gsheet_col_my"
 
     private static func groupSuffix(_ groupKey: String?) -> String {
         let trimmed = (groupKey ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -279,10 +315,26 @@ enum GoogleSheetPrefs {
             onlyExisting = ud.object(forKey: keyOnlyExisting) == nil ? true : ud.bool(forKey: keyOnlyExisting)
         }
 
+        func readCol(_ baseKey: String) -> String {
+            let fallbackVal = ud.string(forKey: baseKey) ?? ""
+            let raw: String
+            if !suffix.isEmpty, ud.object(forKey: "\(baseKey)\(suffix)") != nil {
+                raw = ud.string(forKey: "\(baseKey)\(suffix)") ?? fallbackVal
+            } else {
+                raw = fallbackVal
+            }
+            return GoogleSheetSyncConfig.normalizeColumnInput(raw)
+        }
+
         return GoogleSheetSyncConfig(
             sheetUrl: savedUrl,
             defaultPassword: savedPass,
-            onlyExisting: onlyExisting
+            onlyExisting: onlyExisting,
+            codeCol: readCol(keyColCode),
+            vnCol: readCol(keyColVn),
+            phCol: readCol(keyColPh),
+            idCol: readCol(keyColId),
+            myCol: readCol(keyColMy)
         )
     }
 
@@ -292,6 +344,11 @@ enum GoogleSheetPrefs {
         ud.set(config.sheetUrl.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "\(keyUrl)\(suffix)")
         ud.set(config.defaultPassword.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "\(keyPass)\(suffix)")
         ud.set(config.onlyExisting, forKey: "\(keyOnlyExisting)\(suffix)")
+        ud.set(GoogleSheetSyncConfig.normalizeColumnInput(config.codeCol), forKey: "\(keyColCode)\(suffix)")
+        ud.set(GoogleSheetSyncConfig.normalizeColumnInput(config.vnCol), forKey: "\(keyColVn)\(suffix)")
+        ud.set(GoogleSheetSyncConfig.normalizeColumnInput(config.phCol), forKey: "\(keyColPh)\(suffix)")
+        ud.set(GoogleSheetSyncConfig.normalizeColumnInput(config.idCol), forKey: "\(keyColId)\(suffix)")
+        ud.set(GoogleSheetSyncConfig.normalizeColumnInput(config.myCol), forKey: "\(keyColMy)\(suffix)")
     }
 }
 
@@ -314,6 +371,7 @@ struct SheetCredentialParseResult {
     let success: Bool
     let rows: [SheetCredentialRow]
     let defaultPassword: String
+    var resolvedColumnsSummary: String = ""
     let errorMessage: String
 }
 

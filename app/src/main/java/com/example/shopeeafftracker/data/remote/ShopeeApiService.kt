@@ -1,6 +1,7 @@
 package com.example.shopeeafftracker.data.remote
 
 import com.example.shopeeafftracker.data.model.AccountCommissionDetail
+import com.example.shopeeafftracker.data.model.GoogleSheetSyncConfig
 import com.example.shopeeafftracker.data.model.LiveExchangeRateResult
 import com.example.shopeeafftracker.data.model.PhoneSignConfig
 import com.example.shopeeafftracker.data.model.ReportMode
@@ -962,12 +963,14 @@ class ShopeeApiService {
         val success: Boolean,
         val rows: List<SheetCredentialRow> = emptyList(),
         val defaultPassword: String = "Khoa01@c",
+        val resolvedColumnsSummary: String = "",
         val errorMessage: String = ""
     )
 
     suspend fun fetchGoogleSheetCredentials(
         rawSheetUrl: String,
-        passwordOverride: String = ""
+        passwordOverride: String = "",
+        columnConfig: GoogleSheetSyncConfig = GoogleSheetSyncConfig()
     ): SheetCredentialParseResult = withContext(Dispatchers.IO) {
         val csvUrl = buildGoogleSheetCsvUrl(rawSheetUrl)
             ?: return@withContext SheetCredentialParseResult(
@@ -999,7 +1002,7 @@ class ShopeeApiService {
                 }
 
                 val rows = parseCsvRows(body)
-                if (rows.size < 3) {
+                if (rows.size < 2) {
                     return@withContext SheetCredentialParseResult(
                         success = false,
                         errorMessage = "Sheet không có đủ dòng dữ liệu (${rows.size} dòng)"
@@ -1007,41 +1010,96 @@ class ShopeeApiService {
                 }
 
                 val header = rows[0].map { it.trim().uppercase(Locale.US) }
-                val phCol = header.indexOfFirst { it == "PH" }.takeIf { it >= 0 } ?: 5
-                val myCol = header.indexOfFirst { it == "MY" }.takeIf { it >= 0 } ?: 8
-                val idCol = header.indexOfFirst { it == "ID" }.takeIf { it >= 0 } ?: 11
-                val vnCol = header.indexOfFirst { it == "VN" }.takeIf { it >= 0 } ?: 15
-                val phAffCol = header.indexOfFirst { it == "ID AFFILIATE" || it == "ID AFF PH" }.takeIf { it >= 0 } ?: (phCol + 1)
-                val myAffCol = header.indexOfFirst { it == "ID AFF MY" }.takeIf { it >= 0 } ?: (myCol + 1)
-                val idAffCol = header.indexOfFirst { it == "ID AFF ID" }.takeIf { it >= 0 } ?: (idCol + 1)
-                val vnAffCol = header.indexOfFirst { it == "ID AFF VN" }.takeIf { it >= 0 } ?: (vnCol + 1)
-                val passCol = header.indexOfFirst {
-                    it.contains("TK SHOPEE") || it == "PASS" || it == "PASSWORD" || it == "MẬT KHẨU"
-                }.takeIf { it >= 0 } ?: 3
-                val codeCol = header.indexOfFirst {
-                    it == "CODE" || it == "ACCOUNT" || it == "NAME" || it == "TÊN TK" || it == "MÃ TK"
-                }.takeIf { it >= 0 } ?: if (phCol > 0) phCol - 1 else 4
 
-                val sheetPass = rows.getOrNull(1)?.getOrNull(passCol)?.trim().orEmpty()
+                val phOverride = parseSheetColumnIndex(columnConfig.phCol)
+                val myOverride = parseSheetColumnIndex(columnConfig.myCol)
+                val idOverride = parseSheetColumnIndex(columnConfig.idCol)
+                val vnOverride = parseSheetColumnIndex(columnConfig.vnCol)
+                val codeOverride = parseSheetColumnIndex(columnConfig.codeCol)
+
+                val phCol = phOverride
+                    ?: header.indexOfFirst {
+                        it == "PH" || it == "USER PH" || it == "USERNAME PH" || it == "SHOPEE PH" || it == "TK PH"
+                    }.takeIf { it >= 0 }
+                    ?: 5
+                val myCol = myOverride
+                    ?: header.indexOfFirst {
+                        it == "MY" || it == "USER MY" || it == "USERNAME MY" || it == "SHOPEE MY" || it == "TK MY"
+                    }.takeIf { it >= 0 }
+                    ?: 8
+                val idCol = idOverride
+                    ?: header.indexOfFirst {
+                        it == "ID" || it == "USER ID" || it == "USERNAME ID" || it == "SHOPEE ID" || it == "TK ID"
+                    }.takeIf { it >= 0 }
+                    ?: 11
+                val vnCol = vnOverride
+                    ?: header.indexOfFirst {
+                        it == "VN" || it == "USER VN" || it == "USERNAME VN" || it == "SHOPEE VN" || it == "TK VN"
+                    }.takeIf { it >= 0 }
+                    ?: 15
+                val codeCol = codeOverride
+                    ?: header.indexOfFirst {
+                        it == "CODE" || it == "ACCOUNT" || it == "NAME" || it == "TÊN TK" || it == "TEN TK" ||
+                            it == "MÃ TK" || it == "MA TK" || it == "ID TK" || it == "PROFILE"
+                    }.takeIf { it >= 0 }
+                    ?: if (phCol > 0) phCol - 1 else 4
+
+                val reservedCols = setOf(phCol, myCol, idCol, vnCol, codeCol)
+                fun resolveAffCol(headerIdx: Int, userCol: Int): Int {
+                    if (headerIdx >= 0) return headerIdx
+                    val next = userCol + 1
+                    return if (next !in reservedCols) next else -1
+                }
+
+                val phAffCol = resolveAffCol(header.indexOfFirst { it == "ID AFFILIATE" || it == "ID AFF PH" }, phCol)
+                val myAffCol = resolveAffCol(header.indexOfFirst { it == "ID AFF MY" }, myCol)
+                val idAffCol = resolveAffCol(header.indexOfFirst { it == "ID AFF ID" }, idCol)
+                val vnAffCol = resolveAffCol(header.indexOfFirst { it == "ID AFF VN" }, vnCol)
+
+                val detectedPassCol = header.indexOfFirst {
+                    it.contains("TK SHOPEE") || it == "PASS" || it == "PASSWORD" || it == "MẬT KHẨU"
+                }
+                val passCol = when {
+                    detectedPassCol >= 0 -> detectedPassCol
+                    3 !in reservedCols -> 3
+                    else -> -1
+                }
+
+                val sheetPass = if (passCol >= 0) {
+                    rows.getOrNull(1)?.getOrNull(passCol)?.trim().orEmpty()
+                } else {
+                    ""
+                }
                 val resolvedPassword = passwordOverride.trim()
                     .ifEmpty { sheetPass }
                     .ifEmpty { "Khoa01@c" }
 
+                val headerKeywords = setOf(
+                    "PH", "MY", "ID", "VN", "USER", "USERNAME", "ACCOUNT",
+                    "PASS", "PASSWORD", "CODE", "NAME", "SHOPEE", "TK", "PROFILE"
+                )
+
                 val parsedRows = ArrayList<SheetCredentialRow>()
-                for (rIdx in 2 until rows.size) {
+                for (rIdx in 1 until rows.size) {
                     val row = rows[rIdx]
-                    val code = row.getOrNull(codeCol)?.trim().orEmpty()
+                    val rawCode = row.getOrNull(codeCol)?.trim().orEmpty()
+                    val code = if (rIdx == 1 && rawCode.uppercase(Locale.US) in headerKeywords) "" else rawCode
                     val regionMap = LinkedHashMap<ShopeeRegion, String>()
                     val affIdMap = LinkedHashMap<ShopeeRegion, String>()
 
                     fun putIfValid(region: ShopeeRegion, colIdx: Int, affColIdx: Int) {
-                        val v = row.getOrNull(colIdx)?.trim().orEmpty()
-                        if (isValidShopeeUsername(v)) {
-                            regionMap[region] = v
+                        if (colIdx >= 0) {
+                            val v = row.getOrNull(colIdx)?.trim().orEmpty()
+                            val skipSubHeader = (rIdx == 1 && v.uppercase(Locale.US) in headerKeywords)
+                            if (!skipSubHeader && isValidShopeeUsername(v)) {
+                                regionMap[region] = v
+                            }
                         }
-                        val aff = row.getOrNull(affColIdx)?.trim().orEmpty()
-                        if (aff.length >= 6 && aff.all { it.isDigit() }) {
-                            affIdMap[region] = aff
+                        if (affColIdx >= 0) {
+                            val aff = row.getOrNull(affColIdx)?.trim().orEmpty()
+                            if (aff.length >= 6 && aff.all { it.isDigit() }) {
+                                affIdMap[region] = aff
+                            }
                         }
                     }
 
@@ -1055,10 +1113,13 @@ class ShopeeApiService {
                     }
                 }
 
+                val colsSummary = "Mã:${columnIndexToLetter(codeCol)} • VN:${columnIndexToLetter(vnCol)} • PH:${columnIndexToLetter(phCol)} • ID:${columnIndexToLetter(idCol)} • MY:${columnIndexToLetter(myCol)}"
+
                 SheetCredentialParseResult(
                     success = true,
                     rows = parsedRows,
-                    defaultPassword = resolvedPassword
+                    defaultPassword = resolvedPassword,
+                    resolvedColumnsSummary = colsSummary
                 )
             }
         } catch (e: Exception) {
@@ -1067,6 +1128,36 @@ class ShopeeApiService {
                 errorMessage = "Lỗi tải Sheet: ${e.localizedMessage ?: e.javaClass.simpleName}"
             )
         }
+    }
+
+    private fun parseSheetColumnIndex(raw: String): Int? {
+        val cleaned = GoogleSheetSyncConfig.normalizeColumnInput(raw)
+        if (cleaned.isEmpty()) return null
+        if (cleaned.all { it in 'A'..'Z' } && cleaned.length <= 3) {
+            var acc = 0
+            for (ch in cleaned) {
+                acc = acc * 26 + (ch - 'A' + 1)
+            }
+            val zeroBased = acc - 1
+            return if (zeroBased in 0..701) zeroBased else null
+        }
+        if (cleaned.all { it in '0'..'9' } && cleaned.length <= 3) {
+            val oneBased = cleaned.toIntOrNull() ?: return null
+            return if (oneBased in 1..702) oneBased - 1 else null
+        }
+        return null
+    }
+
+    private fun columnIndexToLetter(index: Int): String {
+        if (index < 0) return "-"
+        var n = index + 1
+        val sb = StringBuilder()
+        while (n > 0) {
+            val rem = (n - 1) % 26
+            sb.append(('A'.code + rem).toChar())
+            n = (n - 1) / 26
+        }
+        return sb.reverse().toString()
     }
 
     private fun buildGoogleSheetCsvUrl(raw: String): String? {

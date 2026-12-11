@@ -78,11 +78,34 @@ data class SilentRefreshResult(
 data class GoogleSheetSyncConfig(
     val sheetUrl: String = DEFAULT_GOOGLE_SHEET_URL,
     val defaultPassword: String = "",
-    val onlyExisting: Boolean = true
+    val onlyExisting: Boolean = true,
+    val codeCol: String = "",
+    val vnCol: String = "",
+    val phCol: String = "",
+    val idCol: String = "",
+    val myCol: String = ""
 ) {
     companion object {
         const val DEFAULT_GOOGLE_SHEET_URL =
             "https://docs.google.com/spreadsheets/d/1Pmw5BR0kKu0SQdhp7AOCt9dD8j6BgMUyzK-JFki4848/edit?gid=664034367#gid=664034367"
+
+        fun normalizeColumnInput(raw: String): String {
+            var s = raw.trim().uppercase(java.util.Locale.US)
+            for (prefix in listOf("CỘT", "COT", "COL")) {
+                if (s.startsWith(prefix) && s.length > prefix.length) {
+                    val sep = s[prefix.length]
+                    if (sep == ' ' || sep == ':' || sep == '.' || sep == '-' || sep == '_') {
+                        s = s.substring(prefix.length).trimStart(' ', ':', '.', '-', '_')
+                    }
+                }
+            }
+            val cleaned = buildString {
+                for (ch in s) {
+                    if ((ch in 'A'..'Z') || (ch in '0'..'9')) append(ch)
+                }
+            }
+            return cleaned.take(4)
+        }
     }
 }
 

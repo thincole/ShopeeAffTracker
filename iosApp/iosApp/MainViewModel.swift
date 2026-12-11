@@ -364,9 +364,7 @@ final class MainViewModel: ObservableObject {
 
         Task {
             let result = await repository.syncCredentialsFromGoogleSheet(
-                sheetUrl: config.sheetUrl,
-                passwordOverride: config.defaultPassword,
-                onlyExisting: config.onlyExisting,
+                config: config,
                 targetRegionForNew: targetRegionForNew,
                 targetGroupFilter: targetGroupFilter
             )
@@ -1019,7 +1017,12 @@ final class MainViewModel: ObservableObject {
                 sheetConfigsDict[k] = [
                     "sheetUrl": cfg.sheetUrl,
                     "defaultPassword": cfg.defaultPassword,
-                    "onlyExisting": cfg.onlyExisting
+                    "onlyExisting": cfg.onlyExisting,
+                    "codeCol": cfg.codeCol,
+                    "vnCol": cfg.vnCol,
+                    "phCol": cfg.phCol,
+                    "idCol": cfg.idCol,
+                    "myCol": cfg.myCol
                 ]
             }
 
@@ -1220,7 +1223,12 @@ final class MainViewModel: ObservableObject {
                         let cfg = GoogleSheetSyncConfig(
                             sheetUrl: u.isEmpty ? GoogleSheetSyncConfig.defaultSheetUrl : u,
                             defaultPassword: ((so["defaultPassword"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
-                            onlyExisting: (so["onlyExisting"] as? Bool) ?? true
+                            onlyExisting: (so["onlyExisting"] as? Bool) ?? true,
+                            codeCol: GoogleSheetSyncConfig.normalizeColumnInput((so["codeCol"] as? String) ?? ""),
+                            vnCol: GoogleSheetSyncConfig.normalizeColumnInput((so["vnCol"] as? String) ?? ""),
+                            phCol: GoogleSheetSyncConfig.normalizeColumnInput((so["phCol"] as? String) ?? ""),
+                            idCol: GoogleSheetSyncConfig.normalizeColumnInput((so["idCol"] as? String) ?? ""),
+                            myCol: GoogleSheetSyncConfig.normalizeColumnInput((so["myCol"] as? String) ?? "")
                         )
                         GoogleSheetPrefs.save(cfg, groupKey: k)
                     }

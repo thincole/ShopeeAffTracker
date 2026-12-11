@@ -19,6 +19,11 @@ struct ImportTxtSheet: View {
     @State private var sheetUrl: String
     @State private var defaultPass: String
     @State private var onlyExisting: Bool
+    @State private var codeCol: String
+    @State private var vnCol: String
+    @State private var phCol: String
+    @State private var idCol: String
+    @State private var myCol: String
 
     private var concreteGroups: [String] {
         var list: [String] = []
@@ -61,6 +66,22 @@ struct ImportTxtSheet: View {
         _sheetUrl = State(initialValue: initialSheetConfig.sheetUrl)
         _defaultPass = State(initialValue: initialSheetConfig.defaultPassword)
         _onlyExisting = State(initialValue: initialSheetConfig.onlyExisting)
+        _codeCol = State(initialValue: initialSheetConfig.codeCol)
+        _vnCol = State(initialValue: initialSheetConfig.vnCol)
+        _phCol = State(initialValue: initialSheetConfig.phCol)
+        _idCol = State(initialValue: initialSheetConfig.idCol)
+        _myCol = State(initialValue: initialSheetConfig.myCol)
+    }
+
+    private func applyLoadedConfig(_ cfg: GoogleSheetSyncConfig) {
+        sheetUrl = cfg.sheetUrl
+        defaultPass = cfg.defaultPassword
+        onlyExisting = cfg.onlyExisting
+        codeCol = cfg.codeCol
+        vnCol = cfg.vnCol
+        phCol = cfg.phCol
+        idCol = cfg.idCol
+        myCol = cfg.myCol
     }
 
     var body: some View {
@@ -108,18 +129,12 @@ struct ImportTxtSheet: View {
                 Menu {
                     Button("Tất cả các nhóm") {
                         selectedSheetGroup = AccountGroups.allFilter
-                        let cfg = loadSheetConfigForGroup(AccountGroups.allFilter)
-                        sheetUrl = cfg.sheetUrl
-                        defaultPass = cfg.defaultPassword
-                        onlyExisting = cfg.onlyExisting
+                        applyLoadedConfig(loadSheetConfigForGroup(AccountGroups.allFilter))
                     }
                     ForEach(concreteGroups, id: \.self) { grp in
                         Button(grp) {
                             selectedSheetGroup = grp
-                            let cfg = loadSheetConfigForGroup(grp)
-                            sheetUrl = cfg.sheetUrl
-                            defaultPass = cfg.defaultPassword
-                            onlyExisting = cfg.onlyExisting
+                            applyLoadedConfig(loadSheetConfigForGroup(grp))
                         }
                     }
                 } label: {
@@ -176,6 +191,8 @@ struct ImportTxtSheet: View {
                     )
                     .disabled(isSyncingSheet)
             }
+
+            marketColumnsCard
 
             VStack(alignment: .leading, spacing: 4) {
                 Toggle("Chỉ cập nhật TK đang có trong app", isOn: $onlyExisting)
@@ -237,7 +254,12 @@ struct ImportTxtSheet: View {
                 let cfg = GoogleSheetSyncConfig(
                     sheetUrl: sheetUrl.trimmingCharacters(in: .whitespacesAndNewlines),
                     defaultPassword: defaultPass.trimmingCharacters(in: .whitespacesAndNewlines),
-                    onlyExisting: onlyExisting
+                    onlyExisting: onlyExisting,
+                    codeCol: GoogleSheetSyncConfig.normalizeColumnInput(codeCol),
+                    vnCol: GoogleSheetSyncConfig.normalizeColumnInput(vnCol),
+                    phCol: GoogleSheetSyncConfig.normalizeColumnInput(phCol),
+                    idCol: GoogleSheetSyncConfig.normalizeColumnInput(idCol),
+                    myCol: GoogleSheetSyncConfig.normalizeColumnInput(myCol)
                 )
                 onSyncGoogleSheet(cfg, selectedRegion, selectedSheetGroup)
             }) {
@@ -263,6 +285,77 @@ struct ImportTxtSheet: View {
             .disabled(sheetUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSyncingSheet)
             .padding(.top, 4)
         }
+    }
+
+    private var marketColumnsCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Cột User theo thị trường (trống = tự nhận):")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(AppTheme.textPrimaryDark)
+                Text("Nhập chữ cái cột trên Sheet (VD: F, I, L, P)")
+                    .font(.system(size: 11))
+                    .foregroundColor(AppTheme.textSecondaryGray)
+            }
+
+            HStack(spacing: 8) {
+                sheetColumnField(label: "🇻🇳 VN", placeholder: "P", text: $vnCol)
+                sheetColumnField(label: "🇵🇭 PH", placeholder: "F", text: $phCol)
+                sheetColumnField(label: "🇮🇩 ID", placeholder: "L", text: $idCol)
+                sheetColumnField(label: "🇲🇾 MY", placeholder: "I", text: $myCol)
+            }
+
+            HStack(spacing: 8) {
+                Text("Cột Mã TK (VD: E, trống = tự nhận):")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(AppTheme.textSecondaryGray)
+                Spacer()
+                sheetColumnInput(placeholder: "E", text: $codeCol)
+                    .frame(width: 68)
+            }
+        }
+        .padding(12)
+        .background(Color.white)
+        .cornerRadius(10)
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(Color.gray.opacity(0.22), lineWidth: 1)
+        )
+    }
+
+    private func sheetColumnField(label: String, placeholder: String, text: Binding<String>) -> some View {
+        VStack(spacing: 4) {
+            Text(label)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundColor(AppTheme.textPrimaryDark)
+                .lineLimit(1)
+            sheetColumnInput(placeholder: placeholder, text: text)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func sheetColumnInput(placeholder: String, text: Binding<String>) -> some View {
+        let normalized = Binding<String>(
+            get: { text.wrappedValue },
+            set: { text.wrappedValue = GoogleSheetSyncConfig.normalizeColumnInput($0) }
+        )
+        return TextField(placeholder, text: normalized)
+            .font(.system(size: 14, weight: .bold))
+            .multilineTextAlignment(.center)
+            .autocapitalization(.allCharacters)
+            .disableAutocorrection(true)
+            .padding(.vertical, 8)
+            .padding(.horizontal, 6)
+            .background(isSyncingSheet ? Color.gray.opacity(0.1) : AppTheme.screenBackground)
+            .cornerRadius(8)
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(
+                        text.wrappedValue.isEmpty ? Color.gray.opacity(0.32) : AppTheme.shopeeOrange,
+                        lineWidth: 1
+                    )
+            )
+            .disabled(isSyncingSheet)
     }
 
     private var txtFileSection: some View {

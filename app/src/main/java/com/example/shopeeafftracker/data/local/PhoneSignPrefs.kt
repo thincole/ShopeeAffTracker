@@ -14,6 +14,11 @@ object PhoneSignPrefs {
     private const val KEY_SHEET_URL = "gsheet_url"
     private const val KEY_SHEET_PASS = "gsheet_default_pass"
     private const val KEY_SHEET_ONLY_EXISTING = "gsheet_only_existing"
+    private const val KEY_SHEET_COL_CODE = "gsheet_col_code"
+    private const val KEY_SHEET_COL_VN = "gsheet_col_vn"
+    private const val KEY_SHEET_COL_PH = "gsheet_col_ph"
+    private const val KEY_SHEET_COL_ID = "gsheet_col_id"
+    private const val KEY_SHEET_COL_MY = "gsheet_col_my"
     private const val KEY_SAVED_GROUPS = "saved_account_groups_v1"
     private const val KEY_FIN_SHARE = "fin_share_percent"
     private const val KEY_FIN_PH_RATE = "fin_rate_ph"
@@ -76,10 +81,25 @@ object PhoneSignPrefs {
             prefs.getBoolean(KEY_SHEET_ONLY_EXISTING, true)
         }
 
+        fun readCol(baseKey: String): String {
+            val fallbackCol = prefs.getString(baseKey, "")?.trim().orEmpty()
+            val raw = if (suffix.isNotEmpty() && prefs.contains("$baseKey$suffix")) {
+                prefs.getString("$baseKey$suffix", fallbackCol)?.trim().orEmpty()
+            } else {
+                fallbackCol
+            }
+            return GoogleSheetSyncConfig.normalizeColumnInput(raw)
+        }
+
         return GoogleSheetSyncConfig(
             sheetUrl = savedUrl,
             defaultPassword = savedPass,
-            onlyExisting = onlyExisting
+            onlyExisting = onlyExisting,
+            codeCol = readCol(KEY_SHEET_COL_CODE),
+            vnCol = readCol(KEY_SHEET_COL_VN),
+            phCol = readCol(KEY_SHEET_COL_PH),
+            idCol = readCol(KEY_SHEET_COL_ID),
+            myCol = readCol(KEY_SHEET_COL_MY)
         )
     }
 
@@ -90,6 +110,11 @@ object PhoneSignPrefs {
             .putString("$KEY_SHEET_URL$suffix", config.sheetUrl.trim())
             .putString("$KEY_SHEET_PASS$suffix", config.defaultPassword.trim())
             .putBoolean("$KEY_SHEET_ONLY_EXISTING$suffix", config.onlyExisting)
+            .putString("$KEY_SHEET_COL_CODE$suffix", GoogleSheetSyncConfig.normalizeColumnInput(config.codeCol))
+            .putString("$KEY_SHEET_COL_VN$suffix", GoogleSheetSyncConfig.normalizeColumnInput(config.vnCol))
+            .putString("$KEY_SHEET_COL_PH$suffix", GoogleSheetSyncConfig.normalizeColumnInput(config.phCol))
+            .putString("$KEY_SHEET_COL_ID$suffix", GoogleSheetSyncConfig.normalizeColumnInput(config.idCol))
+            .putString("$KEY_SHEET_COL_MY$suffix", GoogleSheetSyncConfig.normalizeColumnInput(config.myCol))
             .apply()
     }
 

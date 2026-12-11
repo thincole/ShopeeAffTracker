@@ -3,6 +3,7 @@ package com.example.shopeeafftracker.data.repository
 import com.example.shopeeafftracker.data.local.AccountDatabaseHelper
 import com.example.shopeeafftracker.data.model.AccountCommissionDetail
 import com.example.shopeeafftracker.data.model.AccountGroups
+import com.example.shopeeafftracker.data.model.GoogleSheetSyncConfig
 import com.example.shopeeafftracker.data.model.GoogleSheetSyncResult
 import com.example.shopeeafftracker.data.model.LiveExchangeRateResult
 import com.example.shopeeafftracker.data.model.PhoneSignConfig
@@ -120,13 +121,16 @@ class ShopeeRepository(
     }
 
     suspend fun syncCredentialsFromGoogleSheet(
-        sheetUrl: String,
-        passwordOverride: String = "",
-        onlyExisting: Boolean = true,
+        config: GoogleSheetSyncConfig,
         targetRegionForNew: ShopeeRegion = ShopeeRegion.PH,
         targetGroupFilter: String = AccountGroups.ALL_FILTER
     ): GoogleSheetSyncResult = withContext(Dispatchers.IO) {
-        val parsed = apiService.fetchGoogleSheetCredentials(sheetUrl, passwordOverride)
+        val parsed = apiService.fetchGoogleSheetCredentials(
+            rawSheetUrl = config.sheetUrl,
+            passwordOverride = config.defaultPassword,
+            columnConfig = config
+        )
+        val onlyExisting = config.onlyExisting
         if (!parsed.success) {
             return@withContext GoogleSheetSyncResult(
                 success = false,
@@ -295,8 +299,13 @@ class ShopeeRepository(
             if (insertedCount > 0) append(" • Thêm mới $insertedCount TK ${targetRegionForNew.code}")
             if (skipped > 0 && onlyExisting) {
                 append(" • Không khớp $skipped TK")
-                if (updatedCount == 0 && unmatchedSamples.isNotEmpty()) {
-                    append(" (vd: ${unmatchedSamples.joinToString(", ")})")
+                if (updatedCount == 0) {
+                    if (unmatchedSamples.isNotEmpty()) {
+                        append(" (vd: ${unmatchedSamples.joinToString(", ")})")
+                    }
+                    if (parsed.resolvedColumnsSummary.isNotBlank()) {
+                        append(" • Cột đọc: ${parsed.resolvedColumnsSummary}")
+                    }
                 }
             }
         }

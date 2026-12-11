@@ -1012,7 +1012,8 @@ final class ShopeeApiService: @unchecked Sendable {
 
     func fetchGoogleSheetCredentials(
         rawSheetUrl: String,
-        passwordOverride: String = ""
+        passwordOverride: String = "",
+        columnConfig: GoogleSheetSyncConfig = GoogleSheetSyncConfig()
     ) async -> SheetCredentialParseResult {
         guard let csvUrlStr = buildGoogleSheetCsvUrl(rawSheetUrl),
               let url = URL(string: csvUrlStr) else {
@@ -1059,7 +1060,7 @@ final class ShopeeApiService: @unchecked Sendable {
             }
 
             let rows = parseCsvRows(body)
-            guard rows.count >= 3 else {
+            guard rows.count >= 2 else {
                 return SheetCredentialParseResult(
                     success: false,
                     rows: [],
@@ -1069,46 +1070,110 @@ final class ShopeeApiService: @unchecked Sendable {
             }
 
             let header = rows[0].map { $0.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() }
-            let phCol = header.firstIndex(of: "PH") ?? 5
-            let myCol = header.firstIndex(of: "MY") ?? 8
-            let idCol = header.firstIndex(of: "ID") ?? 11
-            let vnCol = header.firstIndex(of: "VN") ?? 15
-            let phAffCol = header.firstIndex(where: { $0 == "ID AFFILIATE" || $0 == "ID AFF PH" }) ?? (phCol + 1)
-            let myAffCol = header.firstIndex(of: "ID AFF MY") ?? (myCol + 1)
-            let idAffCol = header.firstIndex(of: "ID AFF ID") ?? (idCol + 1)
-            let vnAffCol = header.firstIndex(of: "ID AFF VN") ?? (vnCol + 1)
-            let passCol = header.firstIndex(where: {
-                $0.contains("TK SHOPEE") || $0 == "PASS" || $0 == "PASSWORD" || $0 == "MẬT KHẨU"
-            }) ?? 3
-            let codeCol = header.firstIndex(where: {
-                $0 == "CODE" || $0 == "ACCOUNT" || $0 == "NAME" || $0 == "TÊN TK" || $0 == "MÃ TK"
-            }) ?? (phCol > 0 ? phCol - 1 : 4)
 
-            let sheetPass = (rows[1].count > passCol)
-                ? rows[1][passCol].trimmingCharacters(in: .whitespacesAndNewlines)
-                : ""
+            let phCol: Int
+            if let ov = parseSheetColumnIndex(columnConfig.phCol) {
+                phCol = ov
+            } else if let idx = header.firstIndex(where: { $0 == "PH" || $0 == "USER PH" || $0 == "USERNAME PH" || $0 == "SHOPEE PH" || $0 == "TK PH" }) {
+                phCol = idx
+            } else {
+                phCol = 5
+            }
+
+            let myCol: Int
+            if let ov = parseSheetColumnIndex(columnConfig.myCol) {
+                myCol = ov
+            } else if let idx = header.firstIndex(where: { $0 == "MY" || $0 == "USER MY" || $0 == "USERNAME MY" || $0 == "SHOPEE MY" || $0 == "TK MY" }) {
+                myCol = idx
+            } else {
+                myCol = 8
+            }
+
+            let idCol: Int
+            if let ov = parseSheetColumnIndex(columnConfig.idCol) {
+                idCol = ov
+            } else if let idx = header.firstIndex(where: { $0 == "ID" || $0 == "USER ID" || $0 == "USERNAME ID" || $0 == "SHOPEE ID" || $0 == "TK ID" }) {
+                idCol = idx
+            } else {
+                idCol = 11
+            }
+
+            let vnCol: Int
+            if let ov = parseSheetColumnIndex(columnConfig.vnCol) {
+                vnCol = ov
+            } else if let idx = header.firstIndex(where: { $0 == "VN" || $0 == "USER VN" || $0 == "USERNAME VN" || $0 == "SHOPEE VN" || $0 == "TK VN" }) {
+                vnCol = idx
+            } else {
+                vnCol = 15
+            }
+
+            let codeCol: Int
+            if let ov = parseSheetColumnIndex(columnConfig.codeCol) {
+                codeCol = ov
+            } else if let idx = header.firstIndex(where: { $0 == "CODE" || $0 == "ACCOUNT" || $0 == "NAME" || $0 == "TÊN TK" || $0 == "TEN TK" || $0 == "MÃ TK" || $0 == "MA TK" || $0 == "ID TK" || $0 == "PROFILE" }) {
+                codeCol = idx
+            } else {
+                codeCol = phCol > 0 ? phCol - 1 : 4
+            }
+
+            let reservedCols: Set<Int> = [phCol, myCol, idCol, vnCol, codeCol]
+            func resolveAffCol(_ headerIdx: Int?, _ userCol: Int) -> Int {
+                if let h = headerIdx { return h }
+                let next = userCol + 1
+                return reservedCols.contains(next) ? -1 : next
+            }
+
+            let phAffCol = resolveAffCol(header.firstIndex(where: { $0 == "ID AFFILIATE" || $0 == "ID AFF PH" }), phCol)
+            let myAffCol = resolveAffCol(header.firstIndex(of: "ID AFF MY"), myCol)
+            let idAffCol = resolveAffCol(header.firstIndex(of: "ID AFF ID"), idCol)
+            let vnAffCol = resolveAffCol(header.firstIndex(of: "ID AFF VN"), vnCol)
+
+            let passCol: Int
+            if let detectedPass = header.firstIndex(where: { $0.contains("TK SHOPEE") || $0 == "PASS" || $0 == "PASSWORD" || $0 == "MẬT KHẨU" }) {
+                passCol = detectedPass
+            } else if !reservedCols.contains(3) {
+                passCol = 3
+            } else {
+                passCol = -1
+            }
+
+            let sheetPass: String
+            if passCol >= 0 && rows[1].count > passCol {
+                sheetPass = rows[1][passCol].trimmingCharacters(in: .whitespacesAndNewlines)
+            } else {
+                sheetPass = ""
+            }
             let trimmedOverride = passwordOverride.trimmingCharacters(in: .whitespacesAndNewlines)
             let resolvedPass = !trimmedOverride.isEmpty
                 ? trimmedOverride
                 : (!sheetPass.isEmpty ? sheetPass : "Khoa01@c")
 
+            let headerKeywords: Set<String> = [
+                "PH", "MY", "ID", "VN", "USER", "USERNAME", "ACCOUNT",
+                "PASS", "PASSWORD", "CODE", "NAME", "SHOPEE", "TK", "PROFILE"
+            ]
+
             var parsedRows: [SheetCredentialRow] = []
             parsedRows.reserveCapacity(rows.count)
 
-            for rIdx in 2..<rows.count {
+            for rIdx in 1..<rows.count {
                 let row = rows[rIdx]
-                let code = (row.count > codeCol) ? row[codeCol].trimmingCharacters(in: .whitespacesAndNewlines) : ""
+                let rawCode = (codeCol >= 0 && row.count > codeCol)
+                    ? row[codeCol].trimmingCharacters(in: .whitespacesAndNewlines)
+                    : ""
+                let code = (rIdx == 1 && headerKeywords.contains(rawCode.uppercased())) ? "" : rawCode
                 var regionMap: [ShopeeRegion: String] = [:]
                 var affIdMap: [ShopeeRegion: String] = [:]
 
                 func putIfValid(_ region: ShopeeRegion, _ colIdx: Int, _ affColIdx: Int) {
-                    if row.count > colIdx {
+                    if colIdx >= 0 && row.count > colIdx {
                         let v = row[colIdx].trimmingCharacters(in: .whitespacesAndNewlines)
-                        if isValidShopeeUsername(v) {
+                        let skipSubHeader = (rIdx == 1 && headerKeywords.contains(v.uppercased()))
+                        if !skipSubHeader && isValidShopeeUsername(v) {
                             regionMap[region] = v
                         }
                     }
-                    if row.count > affColIdx {
+                    if affColIdx >= 0 && row.count > affColIdx {
                         let aff = row[affColIdx].trimmingCharacters(in: .whitespacesAndNewlines)
                         if aff.count >= 6 && aff.allSatisfy({ $0.isNumber }) {
                             affIdMap[region] = aff
@@ -1126,10 +1191,13 @@ final class ShopeeApiService: @unchecked Sendable {
                 }
             }
 
+            let colsSummary = "Mã:\(columnIndexToLetter(codeCol)) • VN:\(columnIndexToLetter(vnCol)) • PH:\(columnIndexToLetter(phCol)) • ID:\(columnIndexToLetter(idCol)) • MY:\(columnIndexToLetter(myCol))"
+
             return SheetCredentialParseResult(
                 success: true,
                 rows: parsedRows,
                 defaultPassword: resolvedPass,
+                resolvedColumnsSummary: colsSummary,
                 errorMessage: ""
             )
         } catch {
@@ -1140,6 +1208,40 @@ final class ShopeeApiService: @unchecked Sendable {
                 errorMessage: "Lỗi tải Sheet: \(error.localizedDescription)"
             )
         }
+    }
+
+    private func parseSheetColumnIndex(_ raw: String) -> Int? {
+        let cleaned = GoogleSheetSyncConfig.normalizeColumnInput(raw)
+        guard !cleaned.isEmpty, cleaned.count <= 3 else { return nil }
+        let scalars = Array(cleaned.unicodeScalars)
+        let allLetters = scalars.allSatisfy { $0.value >= 65 && $0.value <= 90 }
+        if allLetters {
+            var acc = 0
+            for s in scalars {
+                acc = acc * 26 + Int(s.value - 65 + 1)
+            }
+            let zeroBased = acc - 1
+            return (0...701).contains(zeroBased) ? zeroBased : nil
+        }
+        let allDigits = scalars.allSatisfy { $0.value >= 48 && $0.value <= 57 }
+        if allDigits, let oneBased = Int(cleaned), (1...702).contains(oneBased) {
+            return oneBased - 1
+        }
+        return nil
+    }
+
+    private func columnIndexToLetter(_ index: Int) -> String {
+        guard index >= 0 else { return "-" }
+        var n = index + 1
+        var chars: [Character] = []
+        while n > 0 {
+            let rem = (n - 1) % 26
+            if let scalar = UnicodeScalar(65 + rem) {
+                chars.append(Character(scalar))
+            }
+            n = (n - 1) / 26
+        }
+        return String(chars.reversed())
     }
 
     private func buildGoogleSheetCsvUrl(_ raw: String) -> String? {

@@ -59,16 +59,16 @@ final class ShopeeRepository: @unchecked Sendable {
     }
 
     func syncCredentialsFromGoogleSheet(
-        sheetUrl: String,
-        passwordOverride: String = "",
-        onlyExisting: Bool = true,
+        config: GoogleSheetSyncConfig,
         targetRegionForNew: ShopeeRegion = .ph,
         targetGroupFilter: String = AccountGroups.allFilter
     ) async -> GoogleSheetSyncResult {
         let parsed = await apiService.fetchGoogleSheetCredentials(
-            rawSheetUrl: sheetUrl,
-            passwordOverride: passwordOverride
+            rawSheetUrl: config.sheetUrl,
+            passwordOverride: config.defaultPassword,
+            columnConfig: config
         )
+        let onlyExisting = config.onlyExisting
         guard parsed.success else {
             return GoogleSheetSyncResult(
                 success: false,
@@ -277,8 +277,13 @@ final class ShopeeRepository: @unchecked Sendable {
         if insertedCount > 0 { msg += " • Thêm mới \(insertedCount) TK \(targetRegionForNew.code)" }
         if skipped > 0 && onlyExisting {
             msg += " • Không khớp \(skipped) TK"
-            if updatedCount == 0 && !unmatchedSamples.isEmpty {
-                msg += " (vd: \(unmatchedSamples.joined(separator: ", ")))"
+            if updatedCount == 0 {
+                if !unmatchedSamples.isEmpty {
+                    msg += " (vd: \(unmatchedSamples.joined(separator: ", ")))"
+                }
+                if !parsed.resolvedColumnsSummary.isEmpty {
+                    msg += " • Cột đọc: \(parsed.resolvedColumnsSummary)"
+                }
             }
         }
 
