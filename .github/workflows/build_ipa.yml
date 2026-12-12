@@ -47,10 +47,10 @@ jobs:
 
       - name: Build Android APK (v${{ needs.version.outputs.version_name }})
         run: |
-          ./gradlew assembleDebug \
+          ./gradlew assembleRelease \
             -PappVersionCode=${{ needs.version.outputs.version_code }} \
             -PappVersionName=${{ needs.version.outputs.version_name }}
-          cp app/build/outputs/apk/debug/app-debug.apk "ShopeeCD-v${{ needs.version.outputs.version_name }}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "ShopeeCD-v${{ needs.version.outputs.version_name }}.apk"
 
       - name: Upload Android APK
         uses: actions/upload-artifact@v4

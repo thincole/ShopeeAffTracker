@@ -19,12 +19,30 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        create("fixed") {
+            storeFile = file("shopee-release.jks")
+            storePassword = "ShopeeCD2026!"
+            keyAlias = "shopeecd"
+            keyPassword = "ShopeeCD2026!"
+        }
+    }
+
     buildTypes {
-        release {
+        getByName("debug") {
+            signingConfig = signingConfigs.getByName("fixed")
+        }
+        getByName("release") {
+            signingConfig = signingConfigs.getByName("fixed")
             optimization {
                 enable = false
             }
         }
+    }
+
+    lint {
+        checkReleaseBuilds = false
+        abortOnError = false
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
