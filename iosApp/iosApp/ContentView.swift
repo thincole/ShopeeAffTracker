@@ -118,6 +118,9 @@ struct ContentView: View {
                         statusBannerView(banner)
                     }
                     accountsListHeader
+                    if !viewModel.deadAccountsInScope.isEmpty || viewModel.isBatchRefreshingDeadCookies {
+                        batchDeadCookieBar
+                    }
                     if viewModel.sortOrder != .default && !showSearchBar && viewModel.searchQuery.isEmpty {
                         HStack {
                             Button(action: { viewModel.sortOrder = .default }) {
@@ -313,9 +316,16 @@ struct ContentView: View {
             ShopeeLoginSheet(
                 region: viewModel.loginRegion,
                 targetAccount: viewModel.loginTargetAccount,
+                batchIndex: viewModel.batchCookieIndex,
+                batchTotal: viewModel.batchCookieQueue.count,
+                batchSuccessCount: viewModel.batchCookieSuccessCount,
+                batchSkippedCount: viewModel.batchCookieSkippedCount,
+                batchNotice: viewModel.batchCookieNotice,
+                onSkipBatchAccount: viewModel.batchCookieQueue.isEmpty ? nil : {
+                    viewModel.skipCurrentBatchCookieAccount()
+                },
                 onDismiss: {
-                    viewModel.showShopeeLoginSheet = false
-                    viewModel.loginTargetAccount = nil
+                    viewModel.dismissShopeeLoginSheet()
                 },
                 onLoginSuccess: { cookieStr in
                     viewModel.onShopeeLoginSuccess(cookieStr: cookieStr, region: viewModel.loginRegion)
@@ -829,6 +839,64 @@ struct ContentView: View {
             }
         }
         .padding(.top, 2)
+    }
+
+    private var batchDeadCookieBar: some View {
+        Group {
+            if viewModel.isBatchRefreshingDeadCookies {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                        .scaleEffect(0.75)
+
+                    Text(viewModel.batchSilentProgressText.isEmpty ? "Đang hồi cookie ngầm..." : viewModel.batchSilentProgressText)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    Button(action: { viewModel.openBatchWebViewNow() }) {
+                        Text("Mở Web")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(AppTheme.shopeeOrange)
+                            .cornerRadius(8)
+                    }
+
+                    Button(action: { viewModel.stopBatchGetDeadCookies() }) {
+                        Text("Dừng")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(AppTheme.shopeeRed)
+                            .cornerRadius(8)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(Color(red: 0.12, green: 0.16, blue: 0.22))
+                .cornerRadius(11)
+            } else {
+                let deadTotal = viewModel.deadAccountsInScope.count
+                Button(action: { viewModel.startBatchGetDeadCookies() }) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "key.fill")
+                            .font(.system(size: 12, weight: .bold))
+                        Text("Lấy toàn bộ Cookie Die (\(deadTotal))")
+                            .font(.system(size: 12, weight: .bold))
+                    }
+                    .foregroundColor(.white)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 38)
+                    .background(AppTheme.shopeeRed)
+                    .cornerRadius(11)
+                }
+                .disabled(viewModel.isLoading || viewModel.isFetchingVideoClicks)
+            }
+        }
     }
 
     private var expandableSearchBar: some View {

@@ -24,12 +24,18 @@ import com.google.gson.GsonBuilder
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.InputStream
 import java.io.OutputStream
@@ -38,6 +44,8 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 private fun getYesterdayDateStr(): String {
     val format = SimpleDateFormat("dd-MM-yyyy", Locale.getDefault())
@@ -75,6 +83,13 @@ data class MainUiState(
     val filteredAccounts: List<ShopeeAccount> = emptyList(),
     val isLoading: Boolean = false,
     val isFetchingVideoClicks: Boolean = false,
+    val isBatchRefreshingDeadCookies: Boolean = false,
+    val batchSilentProgressText: String = "",
+    val batchCookieQueue: List<ShopeeAccount> = emptyList(),
+    val batchCookieIndex: Int = 0,
+    val batchCookieSuccessCount: Int = 0,
+    val batchCookieSkippedCount: Int = 0,
+    val batchCookieNotice: String? = null,
     val busyAccountId: Long? = null,
     val statusBanner: String? = null,
     val phoneSignConfig: PhoneSignConfig = PhoneSignConfig(),
@@ -109,6 +124,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _uiState = MutableStateFlow(MainUiState())
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
     private var refreshJob: kotlinx.coroutines.Job? = null
+    private var batchCookieJob: kotlinx.coroutines.Job? = null
+    private var batchDeadSnapshot: List<ShopeeAccount> = emptyList()
+    private val batchSilentRevivedIds: MutableSet<Long> = ConcurrentHashMap.newKeySet()
 
     init {
         val dbHelper = AccountDatabaseHelper(application)
@@ -749,11 +767,211 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update {
                 it.copy(
                     busyAccountId = null,
+                    batchCookieQueue = emptyList(),
+                    batchCookieIndex = 0,
+                    batchCookieNotice = null,
                     loginTargetAccount = account,
                     loginRegion = account.region,
                     showShopeeLoginDialog = true
                 )
             }
+        }
+    }
+
+    // --- Batch Get All Dead Cookies (Phase 1: 6-worker Silent Refresh -> Phase 2: Sequential WebView Queue) ---
+
+    fun startBatchGetDeadCookies(candidates: List<ShopeeAccount>) {
+        val state = _uiState.value
+        if (state.isLoading || state.isFetchingVideoClicks || state.isBatchRefreshingDeadCookies) return
+        if (candidates.isEmpty()) {
+            _uiState.update { it.copy(statusBanner = "Không có tài khoản Die Cookie nào!") }
+            return
+        }
+
+        batchCookieJob?.cancel()
+        batchDeadSnapshot = candidates
+        batchSilentRevivedIds.clear()
+
+        val withCookie = candidates.filter { it.cookieOrToken.isNotBlank() }
+        if (withCookie.isEmpty()) {
+            launchBatchWebViewPhase(candidates, silentRevivedCount = 0)
+            return
+        }
+
+        val signCfg = state.phoneSignConfig
+        val targetDate = state.selectedReportDate
+        val totalSilent = withCookie.size
+        val doneCount = AtomicInteger(0)
+        val revivedCount = AtomicInteger(0)
+
+        _uiState.update {
+            it.copy(
+                isBatchRefreshingDeadCookies = true,
+                batchSilentProgressText = "Hồi cookie ngầm 0/$totalSilent (sống: 0)...",
+                statusBanner = "Đang thử hồi cookie ngầm cho $totalSilent/${candidates.size} TK Die..."
+            )
+        }
+
+        batchCookieJob = viewModelScope.launch {
+            try {
+                val sem = Semaphore(6)
+                coroutineScope {
+                    withCookie.map { acc ->
+                        async(Dispatchers.IO) {
+                            sem.withPermit {
+                                val silent = repository.silentRefreshAccountCookie(acc, signCfg)
+                                if (silent.success) {
+                                    batchSilentRevivedIds.add(acc.id)
+                                    val freshAcc = repository.getAccountById(acc.id) ?: acc.copy(
+                                        cookieOrToken = silent.updatedCookie ?: acc.cookieOrToken
+                                    )
+                                    val detail = repository.fetchSingleAccountReport(
+                                        account = freshAcc,
+                                        reportDate = targetDate,
+                                        phoneSignConfig = signCfg,
+                                        includeVideoCount = false
+                                    )
+                                    replaceSingleAccountDetail(detail)
+                                    revivedCount.incrementAndGet()
+                                }
+                                val d = doneCount.incrementAndGet()
+                                val rev = revivedCount.get()
+                                _uiState.update {
+                                    it.copy(batchSilentProgressText = "Hồi cookie ngầm $d/$totalSilent (sống: $rev)...")
+                                }
+                            }
+                        }
+                    }.awaitAll()
+                }
+
+                val remaining = candidates.filter { it.id !in batchSilentRevivedIds }
+                val totalRevived = batchSilentRevivedIds.size
+                if (remaining.isEmpty()) {
+                    _uiState.update {
+                        it.copy(
+                            isBatchRefreshingDeadCookies = false,
+                            batchSilentProgressText = "",
+                            statusBanner = "Đã tự hồi sống lại toàn bộ $totalRevived/${candidates.size} Cookie Die!"
+                        )
+                    }
+                } else {
+                    launchBatchWebViewPhase(remaining, silentRevivedCount = totalRevived)
+                }
+            } catch (_: CancellationException) {
+                // Handled by stopBatchGetDeadCookies() or openBatchWebViewNow()
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isBatchRefreshingDeadCookies = false,
+                        batchSilentProgressText = "",
+                        statusBanner = "Lỗi lấy Cookie Die: ${e.localizedMessage ?: "Không rõ"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun openBatchWebViewNow() {
+        if (!_uiState.value.isBatchRefreshingDeadCookies) return
+        batchCookieJob?.cancel()
+        batchCookieJob = null
+        val remaining = batchDeadSnapshot.filter { it.id !in batchSilentRevivedIds }
+        val revived = batchSilentRevivedIds.size
+        if (remaining.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    isBatchRefreshingDeadCookies = false,
+                    batchSilentProgressText = "",
+                    statusBanner = "Đã tự hồi sống lại $revived TK!"
+                )
+            }
+        } else {
+            launchBatchWebViewPhase(remaining, silentRevivedCount = revived)
+        }
+    }
+
+    private fun launchBatchWebViewPhase(remaining: List<ShopeeAccount>, silentRevivedCount: Int) {
+        // Put accounts with saved username/password (UP) first for fastest WebView login
+        val ordered = remaining.sortedByDescending { it.hasCredentials }
+        val first = ordered.first()
+        val notice = if (silentRevivedCount > 0) {
+            "Đã tự hồi ngầm $silentRevivedCount TK • Còn ${ordered.size} TK cần đăng nhập"
+        } else {
+            null
+        }
+        _uiState.update {
+            it.copy(
+                isBatchRefreshingDeadCookies = false,
+                batchSilentProgressText = "",
+                batchCookieQueue = ordered,
+                batchCookieIndex = 0,
+                batchCookieSuccessCount = silentRevivedCount,
+                batchCookieSkippedCount = 0,
+                batchCookieNotice = notice,
+                loginTargetAccount = first,
+                loginRegion = first.region,
+                showShopeeLoginDialog = true,
+                statusBanner = "Hàng đợi Get Cookie: 1/${ordered.size} (${first.name})"
+            )
+        }
+    }
+
+    fun skipCurrentBatchCookieAccount() {
+        val state = _uiState.value
+        val queue = state.batchCookieQueue
+        if (queue.isEmpty()) return
+        val skippedName = queue.getOrNull(state.batchCookieIndex)?.name ?: ""
+        val nextSkipped = state.batchCookieSkippedCount + 1
+        val nextIdx = state.batchCookieIndex + 1
+
+        if (nextIdx < queue.size) {
+            val nextAcc = queue[nextIdx]
+            _uiState.update {
+                it.copy(
+                    batchCookieIndex = nextIdx,
+                    batchCookieSkippedCount = nextSkipped,
+                    batchCookieNotice = "Đã bỏ qua $skippedName → ${nextAcc.name} (${nextIdx + 1}/${queue.size})",
+                    loginTargetAccount = nextAcc,
+                    loginRegion = nextAcc.region
+                )
+            }
+        } else {
+            _uiState.update {
+                it.copy(
+                    showShopeeLoginDialog = false,
+                    loginTargetAccount = null,
+                    batchCookieQueue = emptyList(),
+                    batchCookieIndex = 0,
+                    batchCookieNotice = null,
+                    statusBanner = "Hoàn tất lấy Cookie Die: sống lại ${state.batchCookieSuccessCount} TK, bỏ qua $nextSkipped TK"
+                )
+            }
+        }
+    }
+
+    fun stopBatchGetDeadCookies() {
+        val state = _uiState.value
+        val wasSilent = state.isBatchRefreshingDeadCookies
+        val wasQueue = state.batchCookieQueue.isNotEmpty()
+        batchCookieJob?.cancel()
+        batchCookieJob = null
+        val revived = if (wasSilent) batchSilentRevivedIds.size else state.batchCookieSuccessCount
+        val skipped = state.batchCookieSkippedCount
+        _uiState.update {
+            it.copy(
+                isBatchRefreshingDeadCookies = false,
+                batchSilentProgressText = "",
+                showShopeeLoginDialog = false,
+                loginTargetAccount = null,
+                batchCookieQueue = emptyList(),
+                batchCookieIndex = 0,
+                batchCookieNotice = null,
+                statusBanner = when {
+                    wasSilent -> "Đã dừng hồi cookie ngầm (sống lại $revived TK)"
+                    wasQueue -> "Đã dừng hàng đợi Cookie Die (sống lại $revived TK, bỏ qua $skipped TK)"
+                    else -> it.statusBanner
+                }
+            )
         }
     }
 
@@ -955,17 +1173,74 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun showShopeeLoginDialog(show: Boolean, region: ShopeeRegion = ShopeeRegion.VN, targetAccount: ShopeeAccount? = null) {
+        if (!show && _uiState.value.batchCookieQueue.isNotEmpty()) {
+            stopBatchGetDeadCookies()
+            return
+        }
         _uiState.update {
             it.copy(
                 showShopeeLoginDialog = show,
                 loginRegion = region,
-                loginTargetAccount = if (show) targetAccount else null
+                loginTargetAccount = if (show) targetAccount else null,
+                batchCookieQueue = if (show) emptyList() else it.batchCookieQueue,
+                batchCookieIndex = 0,
+                batchCookieNotice = null
             )
         }
     }
 
     fun onShopeeLoginSuccess(cookieStr: String, region: ShopeeRegion) {
-        val target = _uiState.value.loginTargetAccount
+        val state = _uiState.value
+        val target = state.loginTargetAccount
+        val queue = state.batchCookieQueue
+
+        // Batch Queue Mode: save & sync current account in background, immediately advance to next dead account
+        if (queue.isNotEmpty() && target != null && target.id > 0) {
+            val nextSuccess = state.batchCookieSuccessCount + 1
+            val nextIdx = state.batchCookieIndex + 1
+            val reportDate = state.selectedReportDate
+            val signCfg = state.phoneSignConfig
+
+            viewModelScope.launch {
+                repository.updateAccountCookie(target.id, cookieStr)
+                val updated = repository.getAccountById(target.id) ?: target.copy(cookieOrToken = cookieStr)
+                val detail = repository.fetchSingleAccountReport(
+                    account = updated,
+                    reportDate = reportDate,
+                    phoneSignConfig = signCfg,
+                    includeVideoCount = false
+                )
+                replaceSingleAccountDetail(detail)
+            }
+
+            if (nextIdx < queue.size) {
+                val nextAcc = queue[nextIdx]
+                _uiState.update {
+                    it.copy(
+                        batchCookieIndex = nextIdx,
+                        batchCookieSuccessCount = nextSuccess,
+                        batchCookieNotice = "✓ Đã lưu ${target.name} • Chuyển sang ${nextAcc.name} (${nextIdx + 1}/${queue.size})",
+                        loginTargetAccount = nextAcc,
+                        loginRegion = nextAcc.region,
+                        statusBanner = "Cookie Die: đã lưu ${target.name} ($nextSuccess sống lại)"
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        showShopeeLoginDialog = false,
+                        loginTargetAccount = null,
+                        batchCookieQueue = emptyList(),
+                        batchCookieIndex = 0,
+                        batchCookieSuccessCount = nextSuccess,
+                        batchCookieNotice = null,
+                        statusBanner = "Hoàn tất lấy Cookie Die: sống lại $nextSuccess TK, bỏ qua ${state.batchCookieSkippedCount} TK!"
+                    )
+                }
+            }
+            return
+        }
+
         viewModelScope.launch {
             _uiState.update {
                 it.copy(

@@ -20,6 +20,13 @@ final class MainViewModel: ObservableObject {
     @Published var filteredAccounts: [ShopeeAccount] = []
     @Published var isLoading: Bool = false
     @Published var isFetchingVideoClicks: Bool = false
+    @Published var isBatchRefreshingDeadCookies: Bool = false
+    @Published var batchSilentProgressText: String = ""
+    @Published var batchCookieQueue: [ShopeeAccount] = []
+    @Published var batchCookieIndex: Int = 0
+    @Published var batchCookieSuccessCount: Int = 0
+    @Published var batchCookieSkippedCount: Int = 0
+    @Published var batchCookieNotice: String? = nil
     @Published var busyAccountId: Int64? = nil
     @Published var statusBanner: String? = nil
 
@@ -61,6 +68,9 @@ final class MainViewModel: ObservableObject {
     private let apiService: ShopeeApiService
     private var toastTask: Task<Void, Never>? = nil
     private var refreshTask: Task<Void, Never>? = nil
+    private var batchCookieTask: Task<Void, Never>? = nil
+    private var batchDeadSnapshot: [ShopeeAccount] = []
+    private var batchSilentRevivedIds: Set<Int64> = []
 
     init() {
         self.apiService = ShopeeApiService()
@@ -605,9 +615,219 @@ final class MainViewModel: ObservableObject {
             }
 
             busyAccountId = nil
+            batchCookieQueue = []
+            batchCookieIndex = 0
+            batchCookieNotice = nil
             loginTargetAccount = account
             loginRegion = account.region
             showShopeeLoginSheet = true
+        }
+    }
+
+    // MARK: - Batch Get All Dead Cookies (Phase 1: 6-worker Silent Refresh -> Phase 2: WebView Queue)
+
+    var deadAccountsInScope: [ShopeeAccount] {
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return filteredAccounts.filter { account in
+            let statusText = detailForAccount(account.id)?.status ?? account.status
+            let isDead = statusText.contains("Die")
+                || account.cookieOrToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let passSearch = q.isEmpty
+                || account.name.lowercased().contains(q)
+                || account.loginUsername.lowercased().contains(q)
+            return isDead && passSearch
+        }
+    }
+
+    func startBatchGetDeadCookies() {
+        guard !isLoading && !isFetchingVideoClicks && !isBatchRefreshingDeadCookies else { return }
+        let candidates = deadAccountsInScope
+        guard !candidates.isEmpty else {
+            showToast("Không có tài khoản Die Cookie nào!")
+            return
+        }
+
+        batchCookieTask?.cancel()
+        batchDeadSnapshot = candidates
+        batchSilentRevivedIds = []
+
+        let withCookie = candidates.filter {
+            !$0.cookieOrToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        if withCookie.isEmpty {
+            launchBatchWebViewPhase(remaining: candidates, silentRevivedCount: 0)
+            return
+        }
+
+        let signCfg = phoneSignConfig
+        let targetDate = selectedReportDate
+        let repo = repository
+        let totalSilent = withCookie.count
+        let totalCandidates = candidates.count
+
+        isBatchRefreshingDeadCookies = true
+        batchSilentProgressText = "Hồi cookie ngầm 0/\(totalSilent) (sống: 0)..."
+        statusBanner = "Đang thử hồi cookie ngầm cho \(totalSilent)/\(totalCandidates) TK Die..."
+
+        batchCookieTask = Task { [weak self] in
+            guard let self = self else { return }
+            var completed = 0
+            let maxWorkers = min(6, totalSilent)
+
+            await withTaskGroup(of: (Int64, Bool, AccountCommissionDetail?).self) { group in
+                var nextIdx = 0
+
+                func enqueueNext() {
+                    guard !Task.isCancelled, nextIdx < withCookie.count else { return }
+                    let acc = withCookie[nextIdx]
+                    nextIdx += 1
+                    group.addTask {
+                        let silent = await repo.silentRefreshAccountCookie(account: acc, phoneSignConfig: signCfg)
+                        if silent.success {
+                            let freshAcc = await repo.getAccountById(acc.id) ?? acc
+                            let detail = await repo.fetchSingleAccountReport(
+                                account: freshAcc,
+                                reportDate: targetDate,
+                                phoneSignConfig: signCfg,
+                                includeVideoCount: false
+                            )
+                            return (acc.id, true, detail)
+                        }
+                        return (acc.id, false, nil)
+                    }
+                }
+
+                for _ in 0..<maxWorkers {
+                    enqueueNext()
+                }
+
+                while let (accId, ok, detail) = await group.next() {
+                    if Task.isCancelled {
+                        group.cancelAll()
+                        return
+                    }
+                    completed += 1
+                    if ok {
+                        self.batchSilentRevivedIds.insert(accId)
+                        if let detail = detail {
+                            self.replaceSingleAccountDetail(detail)
+                        }
+                    }
+                    let revived = self.batchSilentRevivedIds.count
+                    self.batchSilentProgressText = "Hồi cookie ngầm \(completed)/\(totalSilent) (sống: \(revived))..."
+                    enqueueNext()
+                }
+            }
+
+            guard !Task.isCancelled else { return }
+            await self.loadAccounts()
+            let remaining = candidates.filter { !self.batchSilentRevivedIds.contains($0.id) }
+            let totalRevived = self.batchSilentRevivedIds.count
+
+            if remaining.isEmpty {
+                self.isBatchRefreshingDeadCookies = false
+                self.batchSilentProgressText = ""
+                let msg = "Đã tự hồi sống lại toàn bộ \(totalRevived)/\(totalCandidates) Cookie Die!"
+                self.statusBanner = msg
+                self.showToast(msg)
+            } else {
+                self.launchBatchWebViewPhase(remaining: remaining, silentRevivedCount: totalRevived)
+            }
+        }
+    }
+
+    func openBatchWebViewNow() {
+        guard isBatchRefreshingDeadCookies else { return }
+        batchCookieTask?.cancel()
+        batchCookieTask = nil
+        let remaining = batchDeadSnapshot.filter { !batchSilentRevivedIds.contains($0.id) }
+        let revived = batchSilentRevivedIds.count
+        if remaining.isEmpty {
+            isBatchRefreshingDeadCookies = false
+            batchSilentProgressText = ""
+            statusBanner = "Đã tự hồi sống lại \(revived) TK!"
+        } else {
+            launchBatchWebViewPhase(remaining: remaining, silentRevivedCount: revived)
+        }
+    }
+
+    private func launchBatchWebViewPhase(remaining: [ShopeeAccount], silentRevivedCount: Int) {
+        let withCreds = remaining.filter { $0.hasCredentials }
+        let withoutCreds = remaining.filter { !$0.hasCredentials }
+        let ordered = withCreds + withoutCreds
+        guard let first = ordered.first else { return }
+
+        let notice: String? = silentRevivedCount > 0
+            ? "Đã tự hồi ngầm \(silentRevivedCount) TK • Còn \(ordered.count) TK cần đăng nhập"
+            : nil
+
+        isBatchRefreshingDeadCookies = false
+        batchSilentProgressText = ""
+        batchCookieQueue = ordered
+        batchCookieIndex = 0
+        batchCookieSuccessCount = silentRevivedCount
+        batchCookieSkippedCount = 0
+        batchCookieNotice = notice
+        loginTargetAccount = first
+        loginRegion = first.region
+        showShopeeLoginSheet = true
+        statusBanner = "Hàng đợi Get Cookie: 1/\(ordered.count) (\(first.name))"
+    }
+
+    func skipCurrentBatchCookieAccount() {
+        guard !batchCookieQueue.isEmpty else { return }
+        let skippedName = (batchCookieIndex < batchCookieQueue.count) ? batchCookieQueue[batchCookieIndex].name : ""
+        let nextSkipped = batchCookieSkippedCount + 1
+        let nextIdx = batchCookieIndex + 1
+
+        if nextIdx < batchCookieQueue.count {
+            let nextAcc = batchCookieQueue[nextIdx]
+            batchCookieIndex = nextIdx
+            batchCookieSkippedCount = nextSkipped
+            batchCookieNotice = "Đã bỏ qua \(skippedName) → \(nextAcc.name) (\(nextIdx + 1)/\(batchCookieQueue.count))"
+            loginTargetAccount = nextAcc
+            loginRegion = nextAcc.region
+        } else {
+            let msg = "Hoàn tất lấy Cookie Die: sống lại \(batchCookieSuccessCount) TK, bỏ qua \(nextSkipped) TK"
+            showShopeeLoginSheet = false
+            loginTargetAccount = nil
+            batchCookieQueue = []
+            batchCookieIndex = 0
+            batchCookieNotice = nil
+            statusBanner = msg
+            showToast(msg)
+        }
+    }
+
+    func stopBatchGetDeadCookies() {
+        let wasSilent = isBatchRefreshingDeadCookies
+        let wasQueue = !batchCookieQueue.isEmpty
+        batchCookieTask?.cancel()
+        batchCookieTask = nil
+        let revived = wasSilent ? batchSilentRevivedIds.count : batchCookieSuccessCount
+        let skipped = batchCookieSkippedCount
+
+        isBatchRefreshingDeadCookies = false
+        batchSilentProgressText = ""
+        showShopeeLoginSheet = false
+        loginTargetAccount = nil
+        batchCookieQueue = []
+        batchCookieIndex = 0
+        batchCookieNotice = nil
+
+        if wasSilent {
+            statusBanner = "Đã dừng hồi cookie ngầm (sống lại \(revived) TK)"
+        } else if wasQueue {
+            statusBanner = "Đã dừng hàng đợi Cookie Die (sống lại \(revived) TK, bỏ qua \(skipped) TK)"
+        }
+    }
+
+    func dismissShopeeLoginSheet() {
+        if !batchCookieQueue.isEmpty {
+            stopBatchGetDeadCookies()
+        } else {
+            showShopeeLoginSheet = false
+            loginTargetAccount = nil
         }
     }
 
@@ -731,6 +951,9 @@ final class MainViewModel: ObservableObject {
     // MARK: - Shopee WebView Login
 
     func openShopeeLogin(region: ShopeeRegion, targetAccount: ShopeeAccount? = nil) {
+        batchCookieQueue = []
+        batchCookieIndex = 0
+        batchCookieNotice = nil
         loginRegion = region
         loginTargetAccount = targetAccount
         showAddAccountSheet = false
@@ -739,6 +962,51 @@ final class MainViewModel: ObservableObject {
 
     func onShopeeLoginSuccess(cookieStr: String, region: ShopeeRegion) {
         let target = loginTargetAccount
+
+        // Batch Queue Mode: save & sync current account in background, immediately advance to next dead account
+        if !batchCookieQueue.isEmpty, let target = target, target.id > 0 {
+            let nextSuccess = batchCookieSuccessCount + 1
+            let nextIdx = batchCookieIndex + 1
+            let reportDate = selectedReportDate
+            let signCfg = phoneSignConfig
+            let repo = repository
+
+            Task { [weak self] in
+                await repo.updateAccountCookie(accountId: target.id, newCookie: cookieStr)
+                let updated = await repo.getAccountById(target.id) ?? target
+                let detail = await repo.fetchSingleAccountReport(
+                    account: updated,
+                    reportDate: reportDate,
+                    phoneSignConfig: signCfg,
+                    includeVideoCount: false
+                )
+                guard let self = self else { return }
+                await self.loadAccounts()
+                self.replaceSingleAccountDetail(detail)
+            }
+
+            if nextIdx < batchCookieQueue.count {
+                let nextAcc = batchCookieQueue[nextIdx]
+                batchCookieIndex = nextIdx
+                batchCookieSuccessCount = nextSuccess
+                batchCookieNotice = "✓ Đã lưu \(target.name) • Chuyển sang \(nextAcc.name) (\(nextIdx + 1)/\(batchCookieQueue.count))"
+                loginTargetAccount = nextAcc
+                loginRegion = nextAcc.region
+                statusBanner = "Cookie Die: đã lưu \(target.name) (\(nextSuccess) sống lại)"
+            } else {
+                let msg = "Hoàn tất lấy Cookie Die: sống lại \(nextSuccess) TK, bỏ qua \(batchCookieSkippedCount) TK!"
+                showShopeeLoginSheet = false
+                loginTargetAccount = nil
+                batchCookieQueue = []
+                batchCookieIndex = 0
+                batchCookieSuccessCount = nextSuccess
+                batchCookieNotice = nil
+                statusBanner = msg
+                showToast(msg)
+            }
+            return
+        }
+
         showShopeeLoginSheet = false
         loginTargetAccount = nil
 

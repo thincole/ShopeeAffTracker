@@ -24,7 +24,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -49,14 +51,23 @@ import com.google.gson.Gson
 fun ShopeeLoginDialog(
     region: ShopeeRegion = ShopeeRegion.VN,
     targetAccount: ShopeeAccount? = null,
+    batchIndex: Int = 0,
+    batchTotal: Int = 0,
+    batchSuccessCount: Int = 0,
+    batchSkippedCount: Int = 0,
+    batchNotice: String? = null,
+    onSkipBatchAccount: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onLoginSuccess: (String) -> Unit
 ) {
-    var isLoading by remember { mutableStateOf(true) }
-    var hasCapturedCookies by remember { mutableStateOf(false) }
-    var autoFilledOnce by remember { mutableStateOf(false) }
-    var statusHint by remember { mutableStateOf<String?>(null) }
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    val isBatchMode = batchTotal > 0
+    val sessionKey = "${targetAccount?.id ?: 0L}_$batchIndex"
+
+    var isLoading by remember(sessionKey) { mutableStateOf(true) }
+    var hasCapturedCookies by remember(sessionKey) { mutableStateOf(false) }
+    var autoFilledOnce by remember(sessionKey) { mutableStateOf(false) }
+    var statusHint by remember(sessionKey) { mutableStateOf<String?>(null) }
+    var webViewRef by remember(sessionKey) { mutableStateOf<WebView?>(null) }
 
     val loginUser = targetAccount?.loginUsername?.trim() ?: ""
     val loginPass = targetAccount?.loginPassword ?: ""
@@ -91,8 +102,7 @@ fun ShopeeLoginDialog(
                 return ok1 && ok2;
               }
               if (!run()) {
-                setTimeout(run, 650);
-                setTimeout(run, 1600);
+                setTimeout(function() { if (!run()) { setTimeout(run, 1100); } }, 600);
               }
             })();
         """.trimIndent()
@@ -135,12 +145,15 @@ fun ShopeeLoginDialog(
                 TopAppBar(
                     title = {
                         Text(
-                            text = if (targetAccount != null) {
-                                "Get Cookie: ${targetAccount.name} ${region.flagEmoji}"
-                            } else {
-                                "Đăng Nhập Shopee ${region.displayName}"
+                            text = when {
+                                isBatchMode && targetAccount != null ->
+                                    "${batchIndex + 1}/$batchTotal • ${targetAccount.name} ${region.flagEmoji}"
+                                targetAccount != null ->
+                                    "Get Cookie: ${targetAccount.name} ${region.flagEmoji}"
+                                else ->
+                                    "Đăng Nhập Shopee ${region.displayName}"
                             },
-                            fontSize = 15.sp,
+                            fontSize = 14.sp,
                             fontWeight = FontWeight.Bold,
                             color = Color.White,
                             maxLines = 1,
@@ -159,11 +172,16 @@ fun ShopeeLoginDialog(
                     actions = {
                         if (hasSavedCreds) {
                             TextButton(onClick = { injectAutoFill(webViewRef) }) {
-                                Text("Điền UP", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                Text("Điền UP", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                            }
+                        }
+                        if (isBatchMode && onSkipBatchAccount != null) {
+                            TextButton(onClick = onSkipBatchAccount) {
+                                Text("Bỏ qua", color = Color(0xFFFFF3CD), fontWeight = FontWeight.Bold, fontSize = 11.sp)
                             }
                         }
                         TextButton(onClick = { captureFullCookie(manual = true) }) {
-                            Text("Lấy Cookie", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            Text("Lấy Cookie", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 11.sp)
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
@@ -177,7 +195,15 @@ fun ShopeeLoginDialog(
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
-                if (hasSavedCreds) {
+                if (hasSavedCreds || isBatchMode) {
+                    val infoLine = buildString {
+                        if (hasSavedCreds) append("User: $loginUser") else append("Chưa lưu UP")
+                        if (isBatchMode) {
+                            append(" • Xong: $batchSuccessCount • Bỏ qua: $batchSkippedCount")
+                        } else {
+                            append(" • Tự điền khi mở form (bấm \"Điền UP\" nếu tải chậm)")
+                        }
+                    }
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -185,8 +211,9 @@ fun ShopeeLoginDialog(
                             .padding(horizontal = 12.dp, vertical = 6.dp)
                     ) {
                         Text(
-                            text = "User đã lưu: $loginUser • Tự điền khi mở form (bấm \"Điền UP\" nếu tải chậm)",
+                            text = infoLine,
                             fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
                             color = Color(0xFF9A3412),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -194,69 +221,97 @@ fun ShopeeLoginDialog(
                     }
                 }
 
+                if (!batchNotice.isNullOrBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xFFDCFCE7))
+                            .padding(horizontal = 12.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = batchNotice,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFF166534),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    AndroidView(
-                        factory = { context ->
-                            WebView(context).apply {
-                                webViewRef = this
-                                settings.apply {
-                                    javaScriptEnabled = true
-                                    domStorageEnabled = true
-                                    databaseEnabled = true
-                                    allowFileAccess = true
-                                    allowContentAccess = true
-                                    mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                                    userAgentString = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
-                                }
-
-                                val cm = CookieManager.getInstance()
-                                cm.setAcceptCookie(true)
-                                cm.setAcceptThirdPartyCookies(this, true)
-
-                                // Clear old cookies from other accounts, then restore ONLY this account's SPC_F / SC_DFP anchors
-                                val anchors = ShopeeApiService.extractAnchorCookies(targetAccount?.cookieOrToken ?: "")
-                                val targetUrl = "https://${region.mainDomain}/buyer/login?next=https%3A%2F%2F${region.affiliateDomain}%2F"
-
-                                webViewClient = object : WebViewClient() {
-                                    override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                                        super.onPageStarted(view, url, favicon)
-                                        isLoading = true
-                                        captureFullCookie(manual = false, currentUrl = url)
-                                    }
-
-                                    override fun onPageFinished(view: WebView?, url: String?) {
-                                        super.onPageFinished(view, url)
-                                        isLoading = false
-                                        if (url != null && url.contains("/login", ignoreCase = true) && hasSavedCreds && !autoFilledOnce) {
-                                            autoFilledOnce = true
-                                            view?.postDelayed({ injectAutoFill(view) }, 500L)
-                                        }
-                                        captureFullCookie(manual = false, currentUrl = url)
-                                    }
-
-                                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                                        val u = request?.url?.toString() ?: return false
-                                        if (!u.startsWith("http://") && !u.startsWith("https://")) {
-                                            return true
-                                        }
-                                        captureFullCookie(manual = false, currentUrl = u)
-                                        return false
-                                    }
-                                }
-
-                                cm.removeAllCookies {
-                                    for ((k, v) in anchors) {
-                                        val rawCookie = "$k=$v; Domain=.${region.mainDomain}; Path=/; Secure"
-                                        cm.setCookie("https://${region.mainDomain}", rawCookie)
-                                        cm.setCookie("https://${region.affiliateDomain}", rawCookie)
-                                    }
-                                    cm.flush()
-                                    post { loadUrl(targetUrl) }
-                                }
+                    key(sessionKey) {
+                        DisposableEffect(sessionKey) {
+                            onDispose {
+                                webViewRef?.stopLoading()
+                                webViewRef?.destroy()
+                                webViewRef = null
                             }
-                        },
-                        modifier = Modifier.fillMaxSize()
-                    )
+                        }
+
+                        AndroidView(
+                            factory = { context ->
+                                WebView(context).apply {
+                                    webViewRef = this
+                                    settings.apply {
+                                        javaScriptEnabled = true
+                                        domStorageEnabled = true
+                                        databaseEnabled = true
+                                        allowFileAccess = true
+                                        allowContentAccess = true
+                                        mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                                        userAgentString = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+                                    }
+
+                                    val cm = CookieManager.getInstance()
+                                    cm.setAcceptCookie(true)
+                                    cm.setAcceptThirdPartyCookies(this, true)
+
+                                    // Clear old cookies from other accounts, then restore ONLY this account's SPC_F / SC_DFP anchors
+                                    val anchors = ShopeeApiService.extractAnchorCookies(targetAccount?.cookieOrToken ?: "")
+                                    val targetUrl = "https://${region.mainDomain}/buyer/login?next=https%3A%2F%2F${region.affiliateDomain}%2F"
+
+                                    webViewClient = object : WebViewClient() {
+                                        override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                            super.onPageStarted(view, url, favicon)
+                                            isLoading = true
+                                            captureFullCookie(manual = false, currentUrl = url)
+                                        }
+
+                                        override fun onPageFinished(view: WebView?, url: String?) {
+                                            super.onPageFinished(view, url)
+                                            isLoading = false
+                                            if (url != null && url.contains("/login", ignoreCase = true) && hasSavedCreds && !autoFilledOnce) {
+                                                autoFilledOnce = true
+                                                view?.postDelayed({ injectAutoFill(view) }, 500L)
+                                            }
+                                            captureFullCookie(manual = false, currentUrl = url)
+                                        }
+
+                                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                                            val u = request?.url?.toString() ?: return false
+                                            if (!u.startsWith("http://") && !u.startsWith("https://")) {
+                                                return true
+                                            }
+                                            captureFullCookie(manual = false, currentUrl = u)
+                                            return false
+                                        }
+                                    }
+
+                                    cm.removeAllCookies {
+                                        for ((k, v) in anchors) {
+                                            val rawCookie = "$k=$v; Domain=.${region.mainDomain}; Path=/; Secure"
+                                            cm.setCookie("https://${region.mainDomain}", rawCookie)
+                                            cm.setCookie("https://${region.affiliateDomain}", rawCookie)
+                                        }
+                                        cm.flush()
+                                        post { loadUrl(targetUrl) }
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
 
                     if (isLoading) {
                         CircularProgressIndicator(

@@ -4,6 +4,12 @@ import WebKit
 struct ShopeeLoginSheet: View {
     let region: ShopeeRegion
     let targetAccount: ShopeeAccount?
+    let batchIndex: Int
+    let batchTotal: Int
+    let batchSuccessCount: Int
+    let batchSkippedCount: Int
+    let batchNotice: String?
+    let onSkipBatchAccount: (() -> Void)?
     let onDismiss: () -> Void
     let onLoginSuccess: (String) -> Void
 
@@ -11,6 +17,12 @@ struct ShopeeLoginSheet: View {
     @State private var manualCaptureTrigger: Int = 0
     @State private var manualFillTrigger: Int = 0
     @State private var statusHint: String? = nil
+
+    private var isBatchMode: Bool { batchTotal > 0 }
+
+    private var sessionKey: String {
+        "\(targetAccount?.id ?? 0)_\(batchIndex)"
+    }
 
     private var loginUser: String {
         targetAccount?.loginUsername.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -24,14 +36,46 @@ struct ShopeeLoginSheet: View {
         !loginUser.isEmpty || !loginPass.isEmpty
     }
 
+    private var navTitleText: String {
+        if isBatchMode, let acc = targetAccount {
+            return "\(batchIndex + 1)/\(batchTotal) • \(acc.name)"
+        }
+        if let acc = targetAccount {
+            return "Get Cookie: \(acc.name)"
+        }
+        return "Shopee \(region.displayName)"
+    }
+
+    private var infoBannerText: String {
+        var text = hasSavedCreds ? "User: \(loginUser)" : "Chưa lưu UP"
+        if isBatchMode {
+            text += " • Xong: \(batchSuccessCount) • Bỏ qua: \(batchSkippedCount)"
+        } else {
+            text += " • Tự điền form (bấm \"Điền UP\" nếu tải chậm)"
+        }
+        return text
+    }
+
     init(
         region: ShopeeRegion,
         targetAccount: ShopeeAccount? = nil,
+        batchIndex: Int = 0,
+        batchTotal: Int = 0,
+        batchSuccessCount: Int = 0,
+        batchSkippedCount: Int = 0,
+        batchNotice: String? = nil,
+        onSkipBatchAccount: (() -> Void)? = nil,
         onDismiss: @escaping () -> Void,
         onLoginSuccess: @escaping (String) -> Void
     ) {
         self.region = region
         self.targetAccount = targetAccount
+        self.batchIndex = batchIndex
+        self.batchTotal = batchTotal
+        self.batchSuccessCount = batchSuccessCount
+        self.batchSkippedCount = batchSkippedCount
+        self.batchNotice = batchNotice
+        self.onSkipBatchAccount = onSkipBatchAccount
         self.onDismiss = onDismiss
         self.onLoginSuccess = onLoginSuccess
     }
@@ -39,8 +83,8 @@ struct ShopeeLoginSheet: View {
     var body: some View {
         NavigationView {
             VStack(spacing: 0) {
-                if hasSavedCreds {
-                    Text("User đã lưu: \(loginUser) • Tự điền form (bấm \"Điền UP\" nếu tải chậm)")
+                if hasSavedCreds || isBatchMode {
+                    Text(infoBannerText)
                         .font(.system(size: 12, weight: .medium))
                         .foregroundColor(Color(red: 0.60, green: 0.20, blue: 0.07))
                         .lineLimit(1)
@@ -48,6 +92,17 @@ struct ShopeeLoginSheet: View {
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
                         .background(Color(red: 1.0, green: 0.96, blue: 0.90))
+                }
+
+                if let notice = batchNotice, !notice.isEmpty {
+                    Text(notice)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(Color(red: 0.09, green: 0.40, blue: 0.20))
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5)
+                        .background(Color(red: 0.86, green: 0.99, blue: 0.91))
                 }
 
                 ZStack {
@@ -62,8 +117,15 @@ struct ShopeeLoginSheet: View {
                         onStatusHint: { hint in
                             statusHint = hint
                         },
-                        onLoginSuccess: onLoginSuccess
+                        onLoginSuccess: { cookie in
+                            isLoading = true
+                            statusHint = nil
+                            manualCaptureTrigger = 0
+                            manualFillTrigger = 0
+                            onLoginSuccess(cookie)
+                        }
                     )
+                    .id(sessionKey)
 
                     if isLoading {
                         ProgressView()
@@ -89,7 +151,7 @@ struct ShopeeLoginSheet: View {
                     }
                 }
             }
-            .navigationTitle(targetAccount != nil ? "Get Cookie: \(targetAccount!.name)" : "Shopee \(region.displayName)")
+            .navigationTitle(navTitleText)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
@@ -103,14 +165,25 @@ struct ShopeeLoginSheet: View {
                         Button("Điền UP") {
                             manualFillTrigger += 1
                         }
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 12, weight: .semibold))
                         .foregroundColor(.blue)
                     }
-                    Button("Lấy Cookie") {
+                    if isBatchMode, let skipAction = onSkipBatchAccount {
+                        Button("Bỏ qua") {
+                            isLoading = true
+                            statusHint = nil
+                            manualCaptureTrigger = 0
+                            manualFillTrigger = 0
+                            skipAction()
+                        }
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(.gray)
+                    }
+                    Button(isBatchMode ? "Lấy" : "Lấy Cookie") {
                         statusHint = nil
                         manualCaptureTrigger += 1
                     }
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundColor(AppTheme.shopeeOrange)
                 }
             }
@@ -129,13 +202,16 @@ private struct ShopeeWebView: UIViewRepresentable {
     let onLoginSuccess: (String) -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(
+        let coord = Coordinator(
             region: region,
             targetAccount: targetAccount,
             onLoadingChanged: onLoadingChanged,
             onStatusHint: onStatusHint,
             onLoginSuccess: onLoginSuccess
         )
+        coord.lastManualTrigger = manualCaptureTrigger
+        coord.lastFillTrigger = manualFillTrigger
+        return coord
     }
 
     func makeUIView(context: Context) -> WKWebView {
@@ -286,8 +362,7 @@ private struct ShopeeWebView: UIViewRepresentable {
                 return ok1 && ok2;
               }
               if (!run()) {
-                setTimeout(run, 650);
-                setTimeout(run, 1600);
+                setTimeout(function() { if (!run()) { setTimeout(run, 1100); } }, 600);
               }
             })();
             """

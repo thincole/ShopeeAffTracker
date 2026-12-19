@@ -260,6 +260,16 @@ fun HomeScreen(viewModel: MainViewModel) {
         ShopeeLoginDialog(
             region = uiState.loginRegion,
             targetAccount = uiState.loginTargetAccount,
+            batchIndex = uiState.batchCookieIndex,
+            batchTotal = uiState.batchCookieQueue.size,
+            batchSuccessCount = uiState.batchCookieSuccessCount,
+            batchSkippedCount = uiState.batchCookieSkippedCount,
+            batchNotice = uiState.batchCookieNotice,
+            onSkipBatchAccount = if (uiState.batchCookieQueue.isNotEmpty()) {
+                { viewModel.skipCurrentBatchCookieAccount() }
+            } else {
+                null
+            },
             onDismiss = { viewModel.showShopeeLoginDialog(false) },
             onLoginSuccess = { cookieStr -> viewModel.onShopeeLoginSuccess(cookieStr, uiState.loginRegion) }
         )
@@ -300,6 +310,18 @@ fun HomeScreen(viewModel: MainViewModel) {
     }
 
     val detailsMap = uiState.summaryReport?.accountDetails?.associateBy { it.accountId } ?: emptyMap()
+    val deadAccountsInScope = remember(uiState.filteredAccounts, detailsMap, uiState.searchQuery) {
+        val q = uiState.searchQuery.trim().lowercase()
+        uiState.filteredAccounts.filter { account ->
+            val detail = detailsMap[account.id]
+            val statusText = detail?.status ?: account.status
+            val isDead = statusText.contains("Die") || account.cookieOrToken.isBlank()
+            val passSearch = q.isEmpty() ||
+                account.name.lowercase().contains(q) ||
+                account.loginUsername.lowercase().contains(q)
+            isDead && passSearch
+        }
+    }
     val dieCount = uiState.filteredAccounts.count { account ->
         val detail = detailsMap[account.id]
         val statusText = detail?.status ?: account.status
@@ -773,6 +795,79 @@ fun HomeScreen(viewModel: MainViewModel) {
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = if (uiState.isSelectionMode) Color.White else TextPrimaryDark
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (deadAccountsInScope.isNotEmpty() || uiState.isBatchRefreshingDeadCookies) {
+                item {
+                    if (uiState.isBatchRefreshingDeadCookies) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(Color(0xFF1F2937))
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                color = Color.White,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = uiState.batchSilentProgressText.ifBlank { "Đang hồi cookie ngầm..." },
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(ShopeeOrange)
+                                    .clickable { viewModel.openBatchWebViewNow() }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Text("Mở Web", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(ShopeeRed)
+                                    .clickable { viewModel.stopBatchGetDeadCookies() }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Text("Dừng", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    } else {
+                        Button(
+                            onClick = { viewModel.startBatchGetDeadCookies(deadAccountsInScope) },
+                            enabled = !uiState.isLoading && !uiState.isFetchingVideoClicks,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(38.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            shape = RoundedCornerShape(11.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = ShopeeRed)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Key,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Lấy toàn bộ Cookie Die (${deadAccountsInScope.size})",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp
                             )
                         }
                     }
