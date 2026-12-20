@@ -73,15 +73,17 @@ fun ShopeeLoginDialog(
     val loginPass = targetAccount?.loginPassword ?: ""
     val hasSavedCreds = loginUser.isNotEmpty() || loginPass.isNotEmpty()
 
-    fun injectAutoFill(view: WebView?) {
+    fun injectAutoFill(view: WebView?, autoSubmit: Boolean = true) {
         if (view == null || !hasSavedCreds) return
         val gson = Gson()
         val uJs = gson.toJson(loginUser)
         val pJs = gson.toJson(loginPass)
+        val submitFlag = if (autoSubmit && loginUser.isNotEmpty() && loginPass.isNotEmpty()) "true" else "false"
         val js = """
             (function() {
               var u = $uJs;
               var p = $pJs;
+              var shouldSubmit = $submitFlag;
               var setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
               function fill(el, val) {
                 if (!el || !val) return false;
@@ -91,6 +93,39 @@ fun ShopeeLoginDialog(
                 el.dispatchEvent(new Event('change', { bubbles: true }));
                 return true;
               }
+              function findLoginButton(pEl) {
+                var scope = (pEl && pEl.closest && pEl.closest('form')) || document;
+                var buttons = Array.prototype.slice.call(scope.querySelectorAll('button'));
+                if (buttons.length === 0 && scope !== document) {
+                  buttons = Array.prototype.slice.call(document.querySelectorAll('button'));
+                }
+                var allowed = ['LOG IN', 'LOGIN', 'ĐĂNG NHẬP', 'DANG NHAP', 'MASUK', 'LOG MASUK'];
+                for (var i = 0; i < buttons.length; i++) {
+                  var b = buttons[i];
+                  var txt = (b.innerText || b.textContent || '').replace(/\s+/g, ' ').trim().toUpperCase();
+                  if (allowed.indexOf(txt) !== -1) return b;
+                }
+                for (var j = 0; j < buttons.length; j++) {
+                  var b2 = buttons[j];
+                  var txt2 = (b2.innerText || b2.textContent || '').replace(/\s+/g, ' ').trim().toUpperCase();
+                  if (b2.type === 'submit' && txt2.indexOf('QR') === -1 && txt2.indexOf('FORGOT') === -1) return b2;
+                }
+                return null;
+              }
+              function tryClickSubmit(pEl, attempt) {
+                if (!shouldSubmit || window.__shopeeAutoSubmitted) return;
+                var btn = findLoginButton(pEl);
+                var isDisabled = !btn || btn.disabled || btn.getAttribute('aria-disabled') === 'true' ||
+                  (btn.className && String(btn.className).toLowerCase().indexOf('disabled') !== -1);
+                if (btn && !isDisabled) {
+                  window.__shopeeAutoSubmitted = true;
+                  btn.click();
+                  return;
+                }
+                if (attempt < 8) {
+                  setTimeout(function() { tryClickSubmit(pEl, attempt + 1); }, 250);
+                }
+              }
               function run() {
                 var uEl = document.querySelector('input[name="loginKey"]') ||
                           document.querySelector('input[autocomplete="username"]') ||
@@ -99,7 +134,14 @@ fun ShopeeLoginDialog(
                           document.querySelector('input[type="password"]');
                 var ok1 = u ? fill(uEl, u) : true;
                 var ok2 = p ? fill(pEl, p) : true;
-                return ok1 && ok2;
+                if (ok1 && ok2 && uEl && pEl) {
+                  if (pEl.blur) pEl.blur();
+                  if (shouldSubmit && !window.__shopeeAutoSubmitted) {
+                    setTimeout(function() { tryClickSubmit(pEl, 0); }, 350);
+                  }
+                  return true;
+                }
+                return false;
               }
               if (!run()) {
                 setTimeout(function() { if (!run()) { setTimeout(run, 1100); } }, 600);

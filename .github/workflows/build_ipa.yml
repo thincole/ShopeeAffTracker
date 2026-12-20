@@ -31,6 +31,7 @@ jobs:
   build-android:
     name: Build Android APK
     needs: version
+    if: ${{ !contains(github.event.head_commit.message, '[ios-only]') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -61,6 +62,7 @@ jobs:
   build-ios:
     name: Build Native iOS App & IPA
     needs: version
+    if: ${{ !contains(github.event.head_commit.message, '[android-only]') }}
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -128,23 +130,26 @@ jobs:
   publish-release:
     name: Publish GitHub Release (${{ needs.version.outputs.tag }})
     needs: [version, build-android, build-ios]
+    if: ${{ always() && needs.version.result == 'success' && (needs.build-android.result == 'success' || needs.build-ios.result == 'success') && needs.build-android.result != 'failure' && needs.build-ios.result != 'failure' && needs.build-android.result != 'cancelled' && needs.build-ios.result != 'cancelled' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
       - name: Download Android APK
+        if: ${{ needs.build-android.result == 'success' }}
         uses: actions/download-artifact@v4
         with:
           name: ShopeeCD-v${{ needs.version.outputs.version_name }}-APK
           path: release-assets
 
       - name: Download iOS IPA
+        if: ${{ needs.build-ios.result == 'success' }}
         uses: actions/download-artifact@v4
         with:
           name: ShopeeCD-v${{ needs.version.outputs.version_name }}-IPA
           path: release-assets
 
-      - name: Publish Release with APK & IPA
+      - name: Publish Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -154,11 +159,27 @@ jobs:
           APK="release-assets/ShopeeCD-v${VER}.apk"
           IPA="release-assets/ShopeeCD-v${VER}.ipa"
 
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$APK" "$IPA" --clobber
+          FILES=()
+          [ -f "$APK" ] && FILES+=("$APK")
+          [ -f "$IPA" ] && FILES+=("$IPA")
+          test "${#FILES[@]}" -gt 0
+
+          if [ -f "$APK" ] && [ -f "$IPA" ]; then
+            TITLE="Shopee Chuyển Đổi ${TAG} (Android APK + iOS IPA)"
+            NOTES="Auto-built release ${TAG} (build ${CODE}) — Android APK & unsigned native iOS IPA."
+          elif [ -f "$IPA" ]; then
+            TITLE="Shopee Chuyển Đổi ${TAG} (iOS IPA)"
+            NOTES="Auto-built release ${TAG} (build ${CODE}) — unsigned native iOS IPA."
           else
-            gh release create "$TAG" "$APK" "$IPA" \
-              --title "Shopee Chuyển Đổi ${TAG} (Android APK + iOS IPA)" \
-              --notes "Auto-built release ${TAG} (build ${CODE}) — Android APK & unsigned native iOS IPA."
+            TITLE="Shopee Chuyển Đổi ${TAG} (Android APK)"
+            NOTES="Auto-built release ${TAG} (build ${CODE}) — Android APK."
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${FILES[@]}" --clobber
+          else
+            gh release create "$TAG" "${FILES[@]}" \
+              --title "$TITLE" \
+              --notes "$NOTES"
           fi
           gh release delete debug-ios-log --yes --cleanup-tag >/dev/null 2>&1 || true
