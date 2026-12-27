@@ -928,18 +928,21 @@ class ShopeeApiService {
                     val phpPerVnd = rates.get("PHP")?.asDouble ?: 0.0
                     val idrPerVnd = rates.get("IDR")?.asDouble ?: 0.0
                     val myrPerVnd = rates.get("MYR")?.asDouble ?: 0.0
+                    val thbPerVnd = rates.get("THB")?.asDouble ?: 0.0
                     if (phpPerVnd > 0.0 && idrPerVnd > 0.0 && myrPerVnd > 0.0) {
                         // Apply +10% street/real-world markup over published interbank FX rate
                         val markup = 1.10
                         val phVnd = kotlin.math.round((1.0 / phpPerVnd) * markup)
                         val idVnd = kotlin.math.round(((1.0 / idrPerVnd) * markup) * 100.0) / 100.0
                         val myVnd = kotlin.math.round((1.0 / myrPerVnd) * markup)
+                        val thVnd = if (thbPerVnd > 0.0) kotlin.math.round((1.0 / thbPerVnd) * markup) else 842.0
                         return@withContext LiveExchangeRateResult(
                             success = true,
                             phRateVnd = phVnd,
                             idRateVnd = idVnd,
                             myRateVnd = myVnd,
-                            message = "Tỷ giá hôm nay (+10%): 1₱=${phVnd.toLong()}đ • 1Rp=${idVnd}đ • 1RM=${myVnd.toLong()}đ"
+                            thRateVnd = thVnd,
+                            message = "Tỷ giá hôm nay (+10%): 1₱=${phVnd.toLong()}đ • 1Rp=${idVnd}đ • 1RM=${myVnd.toLong()}đ • 1฿=${thVnd.toLong()}đ"
                         )
                     }
                 }
@@ -1015,6 +1018,7 @@ class ShopeeApiService {
                 val myOverride = parseSheetColumnIndex(columnConfig.myCol)
                 val idOverride = parseSheetColumnIndex(columnConfig.idCol)
                 val vnOverride = parseSheetColumnIndex(columnConfig.vnCol)
+                val thOverride = parseSheetColumnIndex(columnConfig.thCol)
                 val codeOverride = parseSheetColumnIndex(columnConfig.codeCol)
 
                 val phCol = phOverride
@@ -1037,6 +1041,11 @@ class ShopeeApiService {
                         it == "VN" || it == "USER VN" || it == "USERNAME VN" || it == "SHOPEE VN" || it == "TK VN"
                     }.takeIf { it >= 0 }
                     ?: 15
+                val thCol = thOverride
+                    ?: header.indexOfFirst {
+                        it == "TH" || it == "USER TH" || it == "USERNAME TH" || it == "SHOPEE TH" || it == "TK TH"
+                    }.takeIf { it >= 0 }
+                    ?: -1
                 val codeCol = codeOverride
                     ?: header.indexOfFirst {
                         it == "CODE" || it == "ACCOUNT" || it == "NAME" || it == "TÊN TK" || it == "TEN TK" ||
@@ -1044,9 +1053,10 @@ class ShopeeApiService {
                     }.takeIf { it >= 0 }
                     ?: if (phCol > 0) phCol - 1 else 4
 
-                val reservedCols = setOf(phCol, myCol, idCol, vnCol, codeCol)
+                val reservedCols = setOf(phCol, myCol, idCol, vnCol, thCol, codeCol).filter { it >= 0 }.toSet()
                 fun resolveAffCol(headerIdx: Int, userCol: Int): Int {
                     if (headerIdx >= 0) return headerIdx
+                    if (userCol < 0) return -1
                     val next = userCol + 1
                     return if (next !in reservedCols) next else -1
                 }
@@ -1055,6 +1065,7 @@ class ShopeeApiService {
                 val myAffCol = resolveAffCol(header.indexOfFirst { it == "ID AFF MY" }, myCol)
                 val idAffCol = resolveAffCol(header.indexOfFirst { it == "ID AFF ID" }, idCol)
                 val vnAffCol = resolveAffCol(header.indexOfFirst { it == "ID AFF VN" }, vnCol)
+                val thAffCol = resolveAffCol(header.indexOfFirst { it == "ID AFF TH" }, thCol)
 
                 val detectedPassCol = header.indexOfFirst {
                     it.contains("TK SHOPEE") || it == "PASS" || it == "PASSWORD" || it == "MẬT KHẨU"
@@ -1075,7 +1086,7 @@ class ShopeeApiService {
                     .ifEmpty { "Khoa01@c" }
 
                 val headerKeywords = setOf(
-                    "PH", "MY", "ID", "VN", "USER", "USERNAME", "ACCOUNT",
+                    "PH", "MY", "ID", "VN", "TH", "USER", "USERNAME", "ACCOUNT",
                     "PASS", "PASSWORD", "CODE", "NAME", "SHOPEE", "TK", "PROFILE"
                 )
 
@@ -1107,13 +1118,15 @@ class ShopeeApiService {
                     putIfValid(ShopeeRegion.MY, myCol, myAffCol)
                     putIfValid(ShopeeRegion.ID, idCol, idAffCol)
                     putIfValid(ShopeeRegion.VN, vnCol, vnAffCol)
+                    putIfValid(ShopeeRegion.TH, thCol, thAffCol)
 
                     if (code.isNotEmpty() || regionMap.isNotEmpty()) {
                         parsedRows.add(SheetCredentialRow(code = code, usersByRegion = regionMap, affIdsByRegion = affIdMap))
                     }
                 }
 
-                val colsSummary = "Mã:${columnIndexToLetter(codeCol)} • VN:${columnIndexToLetter(vnCol)} • PH:${columnIndexToLetter(phCol)} • ID:${columnIndexToLetter(idCol)} • MY:${columnIndexToLetter(myCol)}"
+                val thSummary = if (thCol >= 0) " • TH:${columnIndexToLetter(thCol)}" else ""
+                val colsSummary = "Mã:${columnIndexToLetter(codeCol)} • VN:${columnIndexToLetter(vnCol)} • PH:${columnIndexToLetter(phCol)} • ID:${columnIndexToLetter(idCol)} • MY:${columnIndexToLetter(myCol)}$thSummary"
 
                 SheetCredentialParseResult(
                     success = true,

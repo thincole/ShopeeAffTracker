@@ -7,6 +7,7 @@ enum ShopeeRegion: String, CaseIterable, Codable, Identifiable, Hashable {
     case ph = "PH"
     case indonesia = "ID"
     case my = "MY"
+    case th = "TH"
 
     var id: String { rawValue }
     var code: String { rawValue }
@@ -17,6 +18,7 @@ enum ShopeeRegion: String, CaseIterable, Codable, Identifiable, Hashable {
         case .ph: return "Philippines 🇵🇭"
         case .indonesia: return "Indonesia 🇮🇩"
         case .my: return "Malaysia 🇲🇾"
+        case .th: return "Thái Lan 🇹🇭"
         }
     }
 
@@ -26,6 +28,7 @@ enum ShopeeRegion: String, CaseIterable, Codable, Identifiable, Hashable {
         case .ph: return "🇵🇭 PH"
         case .indonesia: return "🇮🇩 ID"
         case .my: return "🇲🇾 MY"
+        case .th: return "🇹🇭 TH"
         }
     }
 
@@ -35,6 +38,7 @@ enum ShopeeRegion: String, CaseIterable, Codable, Identifiable, Hashable {
         case .ph: return "🇵🇭"
         case .indonesia: return "🇮🇩"
         case .my: return "🇲🇾"
+        case .th: return "🇹🇭"
         }
     }
 
@@ -44,6 +48,7 @@ enum ShopeeRegion: String, CaseIterable, Codable, Identifiable, Hashable {
         case .ph: return "affiliate.shopee.ph"
         case .indonesia: return "affiliate.shopee.co.id"
         case .my: return "affiliate.shopee.com.my"
+        case .th: return "affiliate.shopee.co.th"
         }
     }
 
@@ -53,6 +58,7 @@ enum ShopeeRegion: String, CaseIterable, Codable, Identifiable, Hashable {
         case .ph: return "shopee.ph"
         case .indonesia: return "shopee.co.id"
         case .my: return "shopee.com.my"
+        case .th: return "shopee.co.th"
         }
     }
 
@@ -62,6 +68,7 @@ enum ShopeeRegion: String, CaseIterable, Codable, Identifiable, Hashable {
         case .ph: return "creator.shopee.ph"
         case .indonesia: return "creator.shopee.co.id"
         case .my: return "creator.shopee.com.my"
+        case .th: return "creator.shopee.co.th"
         }
     }
 
@@ -71,6 +78,7 @@ enum ShopeeRegion: String, CaseIterable, Codable, Identifiable, Hashable {
         case .ph: return "sv.shopee.ph"
         case .indonesia: return "sv.shopee.co.id"
         case .my: return "sv.shopee.com.my"
+        case .th: return "sv.shopee.co.th"
         }
     }
 
@@ -80,6 +88,7 @@ enum ShopeeRegion: String, CaseIterable, Codable, Identifiable, Hashable {
         case .ph: return "com.shopee.ph"
         case .indonesia: return "com.shopee.id"
         case .my: return "com.shopee.my"
+        case .th: return "com.shopee.th"
         }
     }
 
@@ -89,19 +98,20 @@ enum ShopeeRegion: String, CaseIterable, Codable, Identifiable, Hashable {
         case .ph: return "ph"
         case .indonesia: return "co.id"
         case .my: return "com.my"
+        case .th: return "co.th"
         }
     }
 
     var timezoneOffset: String {
         switch self {
-        case .vn, .indonesia: return "+0700"
+        case .vn, .indonesia, .th: return "+0700"
         case .ph, .my: return "+0800"
         }
     }
 
     var timezoneSeconds: Int {
         switch self {
-        case .vn, .indonesia: return 7 * 3600
+        case .vn, .indonesia, .th: return 7 * 3600
         case .ph, .my: return 8 * 3600
         }
     }
@@ -112,6 +122,7 @@ enum ShopeeRegion: String, CaseIterable, Codable, Identifiable, Hashable {
         case .ph: return "₱"
         case .indonesia: return "Rp"
         case .my: return "RM"
+        case .th: return "฿"
         }
     }
 
@@ -121,6 +132,7 @@ enum ShopeeRegion: String, CaseIterable, Codable, Identifiable, Hashable {
         case .ph: return "en"
         case .indonesia: return "id"
         case .my: return "en"
+        case .th: return "th"
         }
     }
 }
@@ -194,6 +206,7 @@ struct LiveExchangeRateResult {
     let phRateVnd: Double
     let idRateVnd: Double
     let myRateVnd: Double
+    let thRateVnd: Double
     let message: String
 }
 
@@ -241,6 +254,7 @@ struct GoogleSheetSyncConfig: Equatable {
     var phCol: String = ""
     var idCol: String = ""
     var myCol: String = ""
+    var thCol: String = ""
 
     static func normalizeColumnInput(_ raw: String) -> String {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
@@ -278,6 +292,7 @@ enum GoogleSheetPrefs {
     private static let keyColPh = "gsheet_col_ph"
     private static let keyColId = "gsheet_col_id"
     private static let keyColMy = "gsheet_col_my"
+    private static let keyColTh = "gsheet_col_th"
 
     private static func groupSuffix(_ groupKey: String?) -> String {
         let trimmed = (groupKey ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -334,7 +349,8 @@ enum GoogleSheetPrefs {
             vnCol: readCol(keyColVn),
             phCol: readCol(keyColPh),
             idCol: readCol(keyColId),
-            myCol: readCol(keyColMy)
+            myCol: readCol(keyColMy),
+            thCol: readCol(keyColTh)
         )
     }
 
@@ -349,6 +365,7 @@ enum GoogleSheetPrefs {
         ud.set(GoogleSheetSyncConfig.normalizeColumnInput(config.phCol), forKey: "\(keyColPh)\(suffix)")
         ud.set(GoogleSheetSyncConfig.normalizeColumnInput(config.idCol), forKey: "\(keyColId)\(suffix)")
         ud.set(GoogleSheetSyncConfig.normalizeColumnInput(config.myCol), forKey: "\(keyColMy)\(suffix)")
+        ud.set(GoogleSheetSyncConfig.normalizeColumnInput(config.thCol), forKey: "\(keyColTh)\(suffix)")
     }
 }
 
@@ -380,6 +397,7 @@ struct FinanceSettingsConfig: Equatable {
     var phRateVnd: Double = 446.0
     var idRateVnd: Double = 1.56
     var myRateVnd: Double = 6918.0
+    var thRateVnd: Double = 842.0
 
     func rateFor(_ region: ShopeeRegion) -> Double {
         switch region {
@@ -387,6 +405,7 @@ struct FinanceSettingsConfig: Equatable {
         case .ph: return phRateVnd
         case .indonesia: return idRateVnd
         case .my: return myRateVnd
+        case .th: return thRateVnd
         }
     }
 
@@ -424,6 +443,7 @@ enum FinanceSettingsPrefs {
     private static let keyPh = "fin_rate_ph"
     private static let keyId = "fin_rate_id"
     private static let keyMy = "fin_rate_my"
+    private static let keyTh = "fin_rate_th"
 
     static func load() -> FinanceSettingsConfig {
         let ud = UserDefaults.standard
@@ -439,7 +459,8 @@ enum FinanceSettingsPrefs {
             sharePercent: share,
             phRateVnd: readDouble(keyPh, default: 446.0),
             idRateVnd: readDouble(keyId, default: 1.56),
-            myRateVnd: readDouble(keyMy, default: 6918.0)
+            myRateVnd: readDouble(keyMy, default: 6918.0),
+            thRateVnd: readDouble(keyTh, default: 842.0)
         )
     }
 
@@ -449,6 +470,7 @@ enum FinanceSettingsPrefs {
         ud.set(String(config.phRateVnd), forKey: keyPh)
         ud.set(String(config.idRateVnd), forKey: keyId)
         ud.set(String(config.myRateVnd), forKey: keyMy)
+        ud.set(String(config.thRateVnd), forKey: keyTh)
     }
 }
 

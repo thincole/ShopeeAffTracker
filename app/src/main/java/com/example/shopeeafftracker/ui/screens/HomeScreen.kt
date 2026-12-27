@@ -1047,6 +1047,12 @@ private fun SettingsTabScreen(
             else financeSettings.myRateVnd.toString()
         )
     }
+    var thRateStr by remember(financeSettings) {
+        mutableStateOf(
+            if (financeSettings.thRateVnd % 1.0 == 0.0) financeSettings.thRateVnd.toInt().toString()
+            else financeSettings.thRateVnd.toString()
+        )
+    }
 
     var signEnabled by remember(phoneSignConfig) { mutableStateOf(phoneSignConfig.enabled) }
     var signUrl by remember(phoneSignConfig) { mutableStateOf(phoneSignConfig.baseUrl) }
@@ -1132,6 +1138,16 @@ private fun SettingsTabScreen(
                     modifier = Modifier.fillMaxWidth()
                 )
 
+                OutlinedTextField(
+                    value = thRateStr,
+                    onValueChange = { thRateStr = it },
+                    label = { Text("🇹🇭 Thái Lan: 1 ฿ = ? VNĐ") },
+                    placeholder = { Text("842") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1185,7 +1201,8 @@ private fun SettingsTabScreen(
                                     sharePercent = parsePositive(shareStr, 63.0).coerceIn(0.1, 100.0),
                                     phRateVnd = parsePositive(phRateStr, 446.0),
                                     idRateVnd = parsePositive(idRateStr, 1.56),
-                                    myRateVnd = parsePositive(myRateStr, 6918.0)
+                                    myRateVnd = parsePositive(myRateStr, 6918.0),
+                                    thRateVnd = parsePositive(thRateStr, 842.0)
                                 )
                             )
                         },
@@ -1205,6 +1222,7 @@ private fun SettingsTabScreen(
                             phRateStr = "446"
                             idRateStr = "1.56"
                             myRateStr = "6918"
+                            thRateStr = "842"
                             onSaveFinance(def)
                         },
                         modifier = Modifier.height(44.dp),
@@ -1508,7 +1526,8 @@ private fun MarketFilterBar(
             "🇻🇳 VN" to ShopeeRegion.VN,
             "🇵🇭 PH" to ShopeeRegion.PH,
             "🇮🇩 ID" to ShopeeRegion.ID,
-            "🇲🇾 MY" to ShopeeRegion.MY
+            "🇲🇾 MY" to ShopeeRegion.MY,
+            "🇹🇭 TH" to ShopeeRegion.TH
         )
 
         filterOptions.forEach { (label, region) ->

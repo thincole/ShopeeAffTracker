@@ -144,7 +144,13 @@ class ShopeeRepository(
                 .replace("(", " ").replace(")", " ")
                 .replace("[", " ").replace("]", " ")
                 .trim()
-            val tokens = listOf("SHOPEE", "PH_", "MY_", "ID_", "VN_", "PH-", "MY-", "ID-", "VN-", "P_", "M_", "P-", "M-", "PH", "MY", "ID", "VN")
+            val tokens = listOf(
+                "SHOPEE",
+                "PH_", "MY_", "ID_", "VN_", "TH_",
+                "PH-", "MY-", "ID-", "VN-", "TH-",
+                "P_", "M_", "T_", "P-", "M-", "T-",
+                "PH", "MY", "ID", "VN", "TH"
+            )
             var changed = true
             while (changed) {
                 changed = false
@@ -159,7 +165,7 @@ class ShopeeRepository(
                     }
                 }
             }
-            if (s.length >= 3 && (s[0] == 'M' || s[0] == 'P') && s[1].isDigit()) {
+            if (s.length >= 3 && (s[0] == 'M' || s[0] == 'P' || s[0] == 'T') && s[1].isDigit()) {
                 s = s.substring(1)
             }
             return s.trim('_', '-', ' ', '.')

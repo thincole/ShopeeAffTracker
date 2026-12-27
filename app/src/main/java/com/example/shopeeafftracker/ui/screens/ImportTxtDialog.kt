@@ -100,6 +100,7 @@ fun ImportTxtDialog(
     var phCol by remember { mutableStateOf(initialSheetConfig.phCol) }
     var idCol by remember { mutableStateOf(initialSheetConfig.idCol) }
     var myCol by remember { mutableStateOf(initialSheetConfig.myCol) }
+    var thCol by remember { mutableStateOf(initialSheetConfig.thCol) }
 
     fun applyLoadedConfig(cfg: GoogleSheetSyncConfig) {
         sheetUrl = cfg.sheetUrl
@@ -110,6 +111,7 @@ fun ImportTxtDialog(
         phCol = cfg.phCol
         idCol = cfg.idCol
         myCol = cfg.myCol
+        thCol = cfg.thCol
     }
 
     AlertDialog(
@@ -281,6 +283,11 @@ fun ImportTxtDialog(
                                 onValueChange = { idCol = GoogleSheetSyncConfig.normalizeColumnInput(it) },
                                 modifier = Modifier.weight(1f)
                             )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
                             SheetColumnBox(
                                 label = "🇲🇾 MY",
                                 placeholder = "I",
@@ -289,27 +296,21 @@ fun ImportTxtDialog(
                                 onValueChange = { myCol = GoogleSheetSyncConfig.normalizeColumnInput(it) },
                                 modifier = Modifier.weight(1f)
                             )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "Cột Mã TK (VD: E, trống = tự nhận):",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = TextSecondaryGray,
+                            SheetColumnBox(
+                                label = "🇹🇭 TH",
+                                placeholder = "TH",
+                                value = thCol,
+                                enabled = !isSyncingSheet,
+                                onValueChange = { thCol = GoogleSheetSyncConfig.normalizeColumnInput(it) },
                                 modifier = Modifier.weight(1f)
                             )
-                            Spacer(modifier = Modifier.width(8.dp))
                             SheetColumnBox(
-                                label = null,
+                                label = "🏷 Mã TK",
                                 placeholder = "E",
                                 value = codeCol,
                                 enabled = !isSyncingSheet,
                                 onValueChange = { codeCol = GoogleSheetSyncConfig.normalizeColumnInput(it) },
-                                modifier = Modifier.width(64.dp)
+                                modifier = Modifier.weight(1f)
                             )
                         }
                     }
@@ -329,7 +330,7 @@ fun ImportTxtDialog(
                                 color = TextPrimaryDark
                             )
                             Text(
-                                text = "Giữ nguyên cookie, tự khớp PH/MY/ID/VN",
+                                text = "Giữ nguyên cookie, tự khớp VN/PH/ID/MY/TH",
                                 fontSize = 11.sp,
                                 color = TextSecondaryGray
                             )
@@ -486,7 +487,8 @@ fun ImportTxtDialog(
                                 vnCol = GoogleSheetSyncConfig.normalizeColumnInput(vnCol),
                                 phCol = GoogleSheetSyncConfig.normalizeColumnInput(phCol),
                                 idCol = GoogleSheetSyncConfig.normalizeColumnInput(idCol),
-                                myCol = GoogleSheetSyncConfig.normalizeColumnInput(myCol)
+                                myCol = GoogleSheetSyncConfig.normalizeColumnInput(myCol),
+                                thCol = GoogleSheetSyncConfig.normalizeColumnInput(thCol)
                             ),
                             selectedRegion,
                             selectedSheetGroup

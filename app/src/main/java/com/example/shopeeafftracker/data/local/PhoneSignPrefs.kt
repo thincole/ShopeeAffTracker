@@ -19,11 +19,13 @@ object PhoneSignPrefs {
     private const val KEY_SHEET_COL_PH = "gsheet_col_ph"
     private const val KEY_SHEET_COL_ID = "gsheet_col_id"
     private const val KEY_SHEET_COL_MY = "gsheet_col_my"
+    private const val KEY_SHEET_COL_TH = "gsheet_col_th"
     private const val KEY_SAVED_GROUPS = "saved_account_groups_v1"
     private const val KEY_FIN_SHARE = "fin_share_percent"
     private const val KEY_FIN_PH_RATE = "fin_rate_ph"
     private const val KEY_FIN_ID_RATE = "fin_rate_id"
     private const val KEY_FIN_MY_RATE = "fin_rate_my"
+    private const val KEY_FIN_TH_RATE = "fin_rate_th"
 
     fun load(context: Context): PhoneSignConfig {
         val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
@@ -99,7 +101,8 @@ object PhoneSignPrefs {
             vnCol = readCol(KEY_SHEET_COL_VN),
             phCol = readCol(KEY_SHEET_COL_PH),
             idCol = readCol(KEY_SHEET_COL_ID),
-            myCol = readCol(KEY_SHEET_COL_MY)
+            myCol = readCol(KEY_SHEET_COL_MY),
+            thCol = readCol(KEY_SHEET_COL_TH)
         )
     }
 
@@ -115,6 +118,7 @@ object PhoneSignPrefs {
             .putString("$KEY_SHEET_COL_PH$suffix", GoogleSheetSyncConfig.normalizeColumnInput(config.phCol))
             .putString("$KEY_SHEET_COL_ID$suffix", GoogleSheetSyncConfig.normalizeColumnInput(config.idCol))
             .putString("$KEY_SHEET_COL_MY$suffix", GoogleSheetSyncConfig.normalizeColumnInput(config.myCol))
+            .putString("$KEY_SHEET_COL_TH$suffix", GoogleSheetSyncConfig.normalizeColumnInput(config.thCol))
             .apply()
     }
 
@@ -149,7 +153,8 @@ object PhoneSignPrefs {
             sharePercent = readDouble(KEY_FIN_SHARE, 63.0).coerceIn(0.1, 100.0),
             phRateVnd = readDouble(KEY_FIN_PH_RATE, 446.0),
             idRateVnd = readDouble(KEY_FIN_ID_RATE, 1.56),
-            myRateVnd = readDouble(KEY_FIN_MY_RATE, 6918.0)
+            myRateVnd = readDouble(KEY_FIN_MY_RATE, 6918.0),
+            thRateVnd = readDouble(KEY_FIN_TH_RATE, 842.0)
         )
     }
 
@@ -160,6 +165,7 @@ object PhoneSignPrefs {
             .putString(KEY_FIN_PH_RATE, config.phRateVnd.toString())
             .putString(KEY_FIN_ID_RATE, config.idRateVnd.toString())
             .putString(KEY_FIN_MY_RATE, config.myRateVnd.toString())
+            .putString(KEY_FIN_TH_RATE, config.thRateVnd.toString())
             .apply()
     }
 }

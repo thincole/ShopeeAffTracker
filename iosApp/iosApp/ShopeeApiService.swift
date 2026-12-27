@@ -983,18 +983,21 @@ final class ShopeeApiService: @unchecked Sendable {
                 let phpPerVnd = (rates["PHP"] as? Double) ?? (rates["PHP"] as? NSNumber)?.doubleValue ?? 0
                 let idrPerVnd = (rates["IDR"] as? Double) ?? (rates["IDR"] as? NSNumber)?.doubleValue ?? 0
                 let myrPerVnd = (rates["MYR"] as? Double) ?? (rates["MYR"] as? NSNumber)?.doubleValue ?? 0
+                let thbPerVnd = (rates["THB"] as? Double) ?? (rates["THB"] as? NSNumber)?.doubleValue ?? 0
                 if phpPerVnd > 0 && idrPerVnd > 0 && myrPerVnd > 0 {
                     // Apply +10% street/real-world markup over published interbank FX rate
                     let markup = 1.10
                     let phVnd = ((1.0 / phpPerVnd) * markup).rounded()
                     let idVnd = (((1.0 / idrPerVnd) * markup) * 100.0).rounded() / 100.0
                     let myVnd = ((1.0 / myrPerVnd) * markup).rounded()
+                    let thVnd = thbPerVnd > 0 ? ((1.0 / thbPerVnd) * markup).rounded() : 842.0
                     return LiveExchangeRateResult(
                         success: true,
                         phRateVnd: phVnd,
                         idRateVnd: idVnd,
                         myRateVnd: myVnd,
-                        message: "Tỷ giá hôm nay (+10%): 1₱=\(Int(phVnd))đ • 1Rp=\(idVnd)đ • 1RM=\(Int(myVnd))đ"
+                        thRateVnd: thVnd,
+                        message: "Tỷ giá hôm nay (+10%): 1₱=\(Int(phVnd))đ • 1Rp=\(idVnd)đ • 1RM=\(Int(myVnd))đ • 1฿=\(Int(thVnd))đ"
                     )
                 }
             } catch {}
@@ -1004,6 +1007,7 @@ final class ShopeeApiService: @unchecked Sendable {
             phRateVnd: 0,
             idRateVnd: 0,
             myRateVnd: 0,
+            thRateVnd: 0,
             message: "Không lấy được tỷ giá online — kiểm tra mạng rồi thử lại"
         )
     }
@@ -1107,6 +1111,15 @@ final class ShopeeApiService: @unchecked Sendable {
                 vnCol = 15
             }
 
+            let thCol: Int
+            if let ov = parseSheetColumnIndex(columnConfig.thCol) {
+                thCol = ov
+            } else if let idx = header.firstIndex(where: { $0 == "TH" || $0 == "USER TH" || $0 == "USERNAME TH" || $0 == "SHOPEE TH" || $0 == "TK TH" }) {
+                thCol = idx
+            } else {
+                thCol = -1
+            }
+
             let codeCol: Int
             if let ov = parseSheetColumnIndex(columnConfig.codeCol) {
                 codeCol = ov
@@ -1116,9 +1129,11 @@ final class ShopeeApiService: @unchecked Sendable {
                 codeCol = phCol > 0 ? phCol - 1 : 4
             }
 
-            let reservedCols: Set<Int> = [phCol, myCol, idCol, vnCol, codeCol]
+            var reservedCols: Set<Int> = [phCol, myCol, idCol, vnCol, codeCol]
+            if thCol >= 0 { reservedCols.insert(thCol) }
             func resolveAffCol(_ headerIdx: Int?, _ userCol: Int) -> Int {
                 if let h = headerIdx { return h }
+                if userCol < 0 { return -1 }
                 let next = userCol + 1
                 return reservedCols.contains(next) ? -1 : next
             }
@@ -1127,6 +1142,7 @@ final class ShopeeApiService: @unchecked Sendable {
             let myAffCol = resolveAffCol(header.firstIndex(of: "ID AFF MY"), myCol)
             let idAffCol = resolveAffCol(header.firstIndex(of: "ID AFF ID"), idCol)
             let vnAffCol = resolveAffCol(header.firstIndex(of: "ID AFF VN"), vnCol)
+            let thAffCol = resolveAffCol(header.firstIndex(of: "ID AFF TH"), thCol)
 
             let passCol: Int
             if let detectedPass = header.firstIndex(where: { $0.contains("TK SHOPEE") || $0 == "PASS" || $0 == "PASSWORD" || $0 == "MẬT KHẨU" }) {
@@ -1149,7 +1165,7 @@ final class ShopeeApiService: @unchecked Sendable {
                 : (!sheetPass.isEmpty ? sheetPass : "Khoa01@c")
 
             let headerKeywords: Set<String> = [
-                "PH", "MY", "ID", "VN", "USER", "USERNAME", "ACCOUNT",
+                "PH", "MY", "ID", "VN", "TH", "USER", "USERNAME", "ACCOUNT",
                 "PASS", "PASSWORD", "CODE", "NAME", "SHOPEE", "TK", "PROFILE"
             ]
 
@@ -1185,13 +1201,15 @@ final class ShopeeApiService: @unchecked Sendable {
                 putIfValid(.my, myCol, myAffCol)
                 putIfValid(.indonesia, idCol, idAffCol)
                 putIfValid(.vn, vnCol, vnAffCol)
+                putIfValid(.th, thCol, thAffCol)
 
                 if !code.isEmpty || !regionMap.isEmpty {
                     parsedRows.append(SheetCredentialRow(code: code, usersByRegion: regionMap, affIdsByRegion: affIdMap))
                 }
             }
 
-            let colsSummary = "Mã:\(columnIndexToLetter(codeCol)) • VN:\(columnIndexToLetter(vnCol)) • PH:\(columnIndexToLetter(phCol)) • ID:\(columnIndexToLetter(idCol)) • MY:\(columnIndexToLetter(myCol))"
+            let thSummary = thCol >= 0 ? " • TH:\(columnIndexToLetter(thCol))" : ""
+            let colsSummary = "Mã:\(columnIndexToLetter(codeCol)) • VN:\(columnIndexToLetter(vnCol)) • PH:\(columnIndexToLetter(phCol)) • ID:\(columnIndexToLetter(idCol)) • MY:\(columnIndexToLetter(myCol))\(thSummary)"
 
             return SheetCredentialParseResult(
                 success: true,

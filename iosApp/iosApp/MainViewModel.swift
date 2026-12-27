@@ -344,7 +344,8 @@ final class MainViewModel: ObservableObject {
                     sharePercent: financeSettings.sharePercent,
                     phRateVnd: res.phRateVnd,
                     idRateVnd: res.idRateVnd,
-                    myRateVnd: res.myRateVnd
+                    myRateVnd: res.myRateVnd,
+                    thRateVnd: res.thRateVnd
                 )
                 FinanceSettingsPrefs.save(updated)
                 financeSettings = updated
@@ -1290,7 +1291,8 @@ final class MainViewModel: ObservableObject {
                     "vnCol": cfg.vnCol,
                     "phCol": cfg.phCol,
                     "idCol": cfg.idCol,
-                    "myCol": cfg.myCol
+                    "myCol": cfg.myCol,
+                    "thCol": cfg.thCol
                 ]
             }
 
@@ -1330,7 +1332,8 @@ final class MainViewModel: ObservableObject {
                     "sharePercent": fin.sharePercent,
                     "phRateVnd": fin.phRateVnd,
                     "idRateVnd": fin.idRateVnd,
-                    "myRateVnd": fin.myRateVnd
+                    "myRateVnd": fin.myRateVnd,
+                    "thRateVnd": fin.thRateVnd
                 ],
                 "phoneSignConfig": [
                     "enabled": sign.enabled,
@@ -1468,7 +1471,8 @@ final class MainViewModel: ObservableObject {
                         sharePercent: min(max(num("sharePercent", 63.0), 0.1), 100.0),
                         phRateVnd: num("phRateVnd", 446.0),
                         idRateVnd: num("idRateVnd", 1.56),
-                        myRateVnd: num("myRateVnd", 6918.0)
+                        myRateVnd: num("myRateVnd", 6918.0),
+                        thRateVnd: num("thRateVnd", 842.0)
                     )
                     FinanceSettingsPrefs.save(fin)
                     financeSettings = fin
@@ -1496,7 +1500,8 @@ final class MainViewModel: ObservableObject {
                             vnCol: GoogleSheetSyncConfig.normalizeColumnInput((so["vnCol"] as? String) ?? ""),
                             phCol: GoogleSheetSyncConfig.normalizeColumnInput((so["phCol"] as? String) ?? ""),
                             idCol: GoogleSheetSyncConfig.normalizeColumnInput((so["idCol"] as? String) ?? ""),
-                            myCol: GoogleSheetSyncConfig.normalizeColumnInput((so["myCol"] as? String) ?? "")
+                            myCol: GoogleSheetSyncConfig.normalizeColumnInput((so["myCol"] as? String) ?? ""),
+                            thCol: GoogleSheetSyncConfig.normalizeColumnInput((so["thCol"] as? String) ?? "")
                         )
                         GoogleSheetPrefs.save(cfg, groupKey: k)
                     }

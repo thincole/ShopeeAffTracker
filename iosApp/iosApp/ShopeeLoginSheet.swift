@@ -359,7 +359,7 @@ private struct ShopeeWebView: UIViewRepresentable {
                 if (buttons.length === 0 && scope !== document) {
                   buttons = Array.prototype.slice.call(document.querySelectorAll('button'));
                 }
-                var allowed = ['LOG IN', 'LOGIN', 'ĐĂNG NHẬP', 'DANG NHAP', 'MASUK', 'LOG MASUK'];
+                var allowed = ['LOG IN', 'LOGIN', 'ĐĂNG NHẬP', 'DANG NHAP', 'MASUK', 'LOG MASUK', 'เข้าสู่ระบบ'];
                 for (var i = 0; i < buttons.length; i++) {
                   var b = buttons[i];
                   var txt = (b.innerText || b.textContent || '').replace(/\\s+/g, ' ').trim().toUpperCase();

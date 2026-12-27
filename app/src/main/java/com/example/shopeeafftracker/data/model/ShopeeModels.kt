@@ -17,7 +17,8 @@ enum class ShopeeRegion(
     VN("VN", "Việt Nam 🇻🇳", "🇻🇳", "affiliate.shopee.vn", "shopee.vn", "creator.shopee.vn", "sv.shopee.vn", "com.shopee.vn", "vn", "+0700", "VNĐ", "vi"),
     PH("PH", "Philippines 🇵🇭", "🇵🇭", "affiliate.shopee.ph", "shopee.ph", "creator.shopee.ph", "sv.shopee.ph", "com.shopee.ph", "ph", "+0800", "₱", "en"),
     ID("ID", "Indonesia 🇮🇩", "🇮🇩", "affiliate.shopee.co.id", "shopee.co.id", "creator.shopee.co.id", "sv.shopee.co.id", "com.shopee.id", "co.id", "+0700", "Rp", "id"),
-    MY("MY", "Malaysia 🇲🇾", "🇲🇾", "affiliate.shopee.com.my", "shopee.com.my", "creator.shopee.com.my", "sv.shopee.com.my", "com.shopee.my", "com.my", "+0800", "RM", "en")
+    MY("MY", "Malaysia 🇲🇾", "🇲🇾", "affiliate.shopee.com.my", "shopee.com.my", "creator.shopee.com.my", "sv.shopee.com.my", "com.shopee.my", "com.my", "+0800", "RM", "en"),
+    TH("TH", "Thái Lan 🇹🇭", "🇹🇭", "affiliate.shopee.co.th", "shopee.co.th", "creator.shopee.co.th", "sv.shopee.co.th", "com.shopee.th", "co.th", "+0700", "฿", "th")
 }
 
 object AccountGroups {
@@ -38,6 +39,7 @@ data class LiveExchangeRateResult(
     val phRateVnd: Double = 0.0,
     val idRateVnd: Double = 0.0,
     val myRateVnd: Double = 0.0,
+    val thRateVnd: Double = 0.0,
     val message: String = ""
 )
 
@@ -83,7 +85,8 @@ data class GoogleSheetSyncConfig(
     val vnCol: String = "",
     val phCol: String = "",
     val idCol: String = "",
-    val myCol: String = ""
+    val myCol: String = "",
+    val thCol: String = ""
 ) {
     companion object {
         const val DEFAULT_GOOGLE_SHEET_URL =
@@ -122,13 +125,15 @@ data class FinanceSettingsConfig(
     val sharePercent: Double = 63.0,
     val phRateVnd: Double = 446.0,
     val idRateVnd: Double = 1.56,
-    val myRateVnd: Double = 6918.0
+    val myRateVnd: Double = 6918.0,
+    val thRateVnd: Double = 842.0
 ) {
     fun rateFor(region: ShopeeRegion): Double = when (region) {
         ShopeeRegion.VN -> 1.0
         ShopeeRegion.PH -> phRateVnd
         ShopeeRegion.ID -> idRateVnd
         ShopeeRegion.MY -> myRateVnd
+        ShopeeRegion.TH -> thRateVnd
     }
 
     fun grossVnd(localAmount: Long, region: ShopeeRegion): Long {

@@ -1070,6 +1070,7 @@ private struct SettingsTabView: View {
     @State private var phRateStr: String
     @State private var idRateStr: String
     @State private var myRateStr: String
+    @State private var thRateStr: String
 
     @State private var signEnabled: Bool
     @State private var signUrl: String
@@ -1110,6 +1111,7 @@ private struct SettingsTabView: View {
         _phRateStr = State(initialValue: Self.cleanNumber(financeSettings.phRateVnd))
         _idRateStr = State(initialValue: Self.cleanNumber(financeSettings.idRateVnd))
         _myRateStr = State(initialValue: Self.cleanNumber(financeSettings.myRateVnd))
+        _thRateStr = State(initialValue: Self.cleanNumber(financeSettings.thRateVnd))
         _signEnabled = State(initialValue: phoneSignConfig.enabled)
         _signUrl = State(initialValue: phoneSignConfig.baseUrl)
         _signApiKey = State(initialValue: phoneSignConfig.apiKey)
@@ -1204,6 +1206,19 @@ private struct SettingsTabView: View {
                             .foregroundColor(AppTheme.textSecondaryGray)
                     }
 
+                    HStack {
+                        Text("🇹🇭 Thái Lan (1 ฿)")
+                            .font(.system(size: 14))
+                        Spacer()
+                        TextField("842", text: $thRateStr)
+                            .keyboardType(.decimalPad)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 100)
+                        Text("VNĐ")
+                            .font(.system(size: 12))
+                            .foregroundColor(AppTheme.textSecondaryGray)
+                    }
+
                     Button(action: {
                         dismissKeyboard()
                         onFetchLiveRates()
@@ -1240,7 +1255,8 @@ private struct SettingsTabView: View {
                                 sharePercent: min(max(parsePositive(shareStr, fallback: 63.0), 0.1), 100.0),
                                 phRateVnd: parsePositive(phRateStr, fallback: 446.0),
                                 idRateVnd: parsePositive(idRateStr, fallback: 1.56),
-                                myRateVnd: parsePositive(myRateStr, fallback: 6918.0)
+                                myRateVnd: parsePositive(myRateStr, fallback: 6918.0),
+                                thRateVnd: parsePositive(thRateStr, fallback: 842.0)
                             )
                             onSaveFinance(cfg)
                         }) {
@@ -1261,6 +1277,7 @@ private struct SettingsTabView: View {
                             phRateStr = "446"
                             idRateStr = "1.56"
                             myRateStr = "6918"
+                            thRateStr = "842"
                             onSaveFinance(def)
                         }) {
                             Text("Mặc định")
@@ -1290,35 +1307,6 @@ private struct SettingsTabView: View {
                     TextField("X-API-Key", text: $signApiKey)
                         .autocapitalization(.none)
                         .disableAutocorrection(true)
-
-                    Button(action: {
-                        dismissKeyboard()
-                        onFetchLiveRates()
-                    }) {
-                        HStack(spacing: 6) {
-                            if isFetchingRates {
-                                ProgressView()
-                                    .progressViewStyle(CircularProgressViewStyle(tint: AppTheme.shopeeOrange))
-                                    .scaleEffect(0.8)
-                            } else {
-                                Image(systemName: "arrow.triangle.2.circlepath")
-                                    .font(.system(size: 13, weight: .bold))
-                            }
-                            Text(isFetchingRates ? "Đang lấy tỷ giá hôm nay..." : "Lấy tỷ giá hôm nay (Online)")
-                                .font(.system(size: 13, weight: .bold))
-                        }
-                        .foregroundColor(AppTheme.shopeeOrange)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
-                    }
-                    .buttonStyle(.borderless)
-                    .disabled(isFetchingRates)
-
-                    if !rateFetchStatus.isEmpty {
-                        Text(rateFetchStatus)
-                            .font(.system(size: 12))
-                            .foregroundColor(rateFetchStatus.hasPrefix("Tỷ giá") ? .green : AppTheme.shopeeRed)
-                    }
 
                     HStack(spacing: 10) {
                         Button("Test kết nối") {
@@ -1403,6 +1391,7 @@ private struct SettingsTabView: View {
                 phRateStr = Self.cleanNumber(newCfg.phRateVnd)
                 idRateStr = Self.cleanNumber(newCfg.idRateVnd)
                 myRateStr = Self.cleanNumber(newCfg.myRateVnd)
+                thRateStr = Self.cleanNumber(newCfg.thRateVnd)
             }
         }
         .navigationViewStyle(.stack)

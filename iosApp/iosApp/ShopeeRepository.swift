@@ -89,7 +89,13 @@ final class ShopeeRepository: @unchecked Sendable {
                 .replacingOccurrences(of: "[", with: " ")
                 .replacingOccurrences(of: "]", with: " ")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            let tokens = ["SHOPEE", "PH_", "MY_", "ID_", "VN_", "PH-", "MY-", "ID-", "VN-", "P_", "M_", "P-", "M-", "PH", "MY", "ID", "VN"]
+            let tokens = [
+                "SHOPEE",
+                "PH_", "MY_", "ID_", "VN_", "TH_",
+                "PH-", "MY-", "ID-", "VN-", "TH-",
+                "P_", "M_", "T_", "P-", "M-", "T-",
+                "PH", "MY", "ID", "VN", "TH"
+            ]
             var changed = true
             while changed {
                 changed = false
@@ -107,7 +113,7 @@ final class ShopeeRepository: @unchecked Sendable {
             if s.count >= 3 {
                 let first = s[s.startIndex]
                 let second = s[s.index(after: s.startIndex)]
-                if (first == "M" || first == "P") && second.isNumber {
+                if (first == "M" || first == "P" || first == "T") && second.isNumber {
                     s = String(s.dropFirst())
                 }
             }

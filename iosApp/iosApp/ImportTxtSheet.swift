@@ -24,6 +24,7 @@ struct ImportTxtSheet: View {
     @State private var phCol: String
     @State private var idCol: String
     @State private var myCol: String
+    @State private var thCol: String
 
     private var concreteGroups: [String] {
         var list: [String] = []
@@ -71,6 +72,7 @@ struct ImportTxtSheet: View {
         _phCol = State(initialValue: initialSheetConfig.phCol)
         _idCol = State(initialValue: initialSheetConfig.idCol)
         _myCol = State(initialValue: initialSheetConfig.myCol)
+        _thCol = State(initialValue: initialSheetConfig.thCol)
     }
 
     private func applyLoadedConfig(_ cfg: GoogleSheetSyncConfig) {
@@ -82,6 +84,7 @@ struct ImportTxtSheet: View {
         phCol = cfg.phCol
         idCol = cfg.idCol
         myCol = cfg.myCol
+        thCol = cfg.thCol
     }
 
     var body: some View {
@@ -200,7 +203,7 @@ struct ImportTxtSheet: View {
                     .tint(AppTheme.shopeeOrange)
                     .disabled(isSyncingSheet)
 
-                Text("Giữ nguyên 100% cookie & doanh thu, tự khớp PH/MY/ID/VN theo mã TK (PH3001, MY3001...) hoặc username.")
+                Text("Giữ nguyên 100% cookie & doanh thu, tự khớp VN/PH/ID/MY/TH theo mã TK (PH3001, MY3001, TH3001...) hoặc username.")
                     .font(.system(size: 11))
                     .foregroundColor(AppTheme.textSecondaryGray)
             }
@@ -259,7 +262,8 @@ struct ImportTxtSheet: View {
                     vnCol: GoogleSheetSyncConfig.normalizeColumnInput(vnCol),
                     phCol: GoogleSheetSyncConfig.normalizeColumnInput(phCol),
                     idCol: GoogleSheetSyncConfig.normalizeColumnInput(idCol),
-                    myCol: GoogleSheetSyncConfig.normalizeColumnInput(myCol)
+                    myCol: GoogleSheetSyncConfig.normalizeColumnInput(myCol),
+                    thCol: GoogleSheetSyncConfig.normalizeColumnInput(thCol)
                 )
                 onSyncGoogleSheet(cfg, selectedRegion, selectedSheetGroup)
             }) {
@@ -302,16 +306,12 @@ struct ImportTxtSheet: View {
                 sheetColumnField(label: "🇻🇳 VN", placeholder: "P", text: $vnCol)
                 sheetColumnField(label: "🇵🇭 PH", placeholder: "F", text: $phCol)
                 sheetColumnField(label: "🇮🇩 ID", placeholder: "L", text: $idCol)
-                sheetColumnField(label: "🇲🇾 MY", placeholder: "I", text: $myCol)
             }
 
             HStack(spacing: 8) {
-                Text("Cột Mã TK (VD: E, trống = tự nhận):")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(AppTheme.textSecondaryGray)
-                Spacer()
-                sheetColumnInput(placeholder: "E", text: $codeCol)
-                    .frame(width: 68)
+                sheetColumnField(label: "🇲🇾 MY", placeholder: "I", text: $myCol)
+                sheetColumnField(label: "🇹🇭 TH", placeholder: "TH", text: $thCol)
+                sheetColumnField(label: "🏷 Mã TK", placeholder: "E", text: $codeCol)
             }
         }
         .padding(12)

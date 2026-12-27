@@ -480,7 +480,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val updated = _uiState.value.financeSettings.copy(
                     phRateVnd = res.phRateVnd,
                     idRateVnd = res.idRateVnd,
-                    myRateVnd = res.myRateVnd
+                    myRateVnd = res.myRateVnd,
+                    thRateVnd = res.thRateVnd
                 )
                 PhoneSignPrefs.saveFinanceSettings(getApplication(), updated)
                 _uiState.update {
@@ -1435,6 +1436,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     addProperty("phRateVnd", finance.phRateVnd)
                     addProperty("idRateVnd", finance.idRateVnd)
                     addProperty("myRateVnd", finance.myRateVnd)
+                    addProperty("thRateVnd", finance.thRateVnd)
                 }
                 root.add("financeSettings", finObj)
 
@@ -1458,6 +1460,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         addProperty("phCol", cfg.phCol)
                         addProperty("idCol", cfg.idCol)
                         addProperty("myCol", cfg.myCol)
+                        addProperty("thCol", cfg.thCol)
                     })
                 }
                 root.add("sheetConfigs", sheetsObj)
@@ -1598,7 +1601,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         sharePercent = (f.get("sharePercent")?.takeIf { it.isJsonPrimitive }?.asDouble ?: 63.0).coerceIn(0.1, 100.0),
                         phRateVnd = f.get("phRateVnd")?.takeIf { it.isJsonPrimitive }?.asDouble?.takeIf { it > 0 } ?: 446.0,
                         idRateVnd = f.get("idRateVnd")?.takeIf { it.isJsonPrimitive }?.asDouble?.takeIf { it > 0 } ?: 1.56,
-                        myRateVnd = f.get("myRateVnd")?.takeIf { it.isJsonPrimitive }?.asDouble?.takeIf { it > 0 } ?: 6918.0
+                        myRateVnd = f.get("myRateVnd")?.takeIf { it.isJsonPrimitive }?.asDouble?.takeIf { it > 0 } ?: 6918.0,
+                        thRateVnd = f.get("thRateVnd")?.takeIf { it.isJsonPrimitive }?.asDouble?.takeIf { it > 0 } ?: 842.0
                     )
                     PhoneSignPrefs.saveFinanceSettings(app, fin)
                 }
@@ -1627,7 +1631,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             vnCol = GoogleSheetSyncConfig.normalizeColumnInput(so.get("vnCol")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()),
                             phCol = GoogleSheetSyncConfig.normalizeColumnInput(so.get("phCol")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()),
                             idCol = GoogleSheetSyncConfig.normalizeColumnInput(so.get("idCol")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()),
-                            myCol = GoogleSheetSyncConfig.normalizeColumnInput(so.get("myCol")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty())
+                            myCol = GoogleSheetSyncConfig.normalizeColumnInput(so.get("myCol")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()),
+                            thCol = GoogleSheetSyncConfig.normalizeColumnInput(so.get("thCol")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty())
                         )
                         PhoneSignPrefs.saveSheetConfig(app, cfg, k)
                     }
