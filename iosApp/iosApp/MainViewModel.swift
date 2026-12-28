@@ -132,6 +132,82 @@ final class MainViewModel: ObservableObject {
     private var batchCookieTask: Task<Void, Never>? = nil
     private var batchDeadSnapshot: [ShopeeAccount] = []
     private var batchSilentRevivedIds: Set<Int64> = []
+    private var syncedScopesInSession: Set<String> = []
+    private var sessionDetailsCache: [String: AccountCommissionDetail] = [:]
+    private var sessionUpdatedTimeByScope: [String: String] = [:]
+
+    private func scopeSessionKey(date: String, market: ShopeeRegion, group: String) -> String {
+        return "\(date)|\(market.code)|\(group)"
+    }
+
+    private func isScopeSyncedInSession(date: String, market: ShopeeRegion, group: String) -> Bool {
+        return syncedScopesInSession.contains(scopeSessionKey(date: date, market: market, group: AccountGroups.allFilter))
+            || syncedScopesInSession.contains(scopeSessionKey(date: date, market: market, group: group))
+    }
+
+    private func buildSessionSummary(
+        cached: SummaryCommissionReport,
+        accountsInScope: [ShopeeAccount],
+        date: String,
+        market: ShopeeRegion,
+        group: String
+    ) -> SummaryCommissionReport {
+        var cachedById: [Int64: AccountCommissionDetail] = [:]
+        cachedById.reserveCapacity(cached.accountDetails.count)
+        for d in cached.accountDetails { cachedById[d.accountId] = d }
+
+        var details: [AccountCommissionDetail] = []
+        details.reserveCapacity(accountsInScope.count)
+        for acc in accountsInScope {
+            if let mem = sessionDetailsCache["\(date)|\(acc.id)"] {
+                details.append(AccountCommissionDetail(
+                    accountId: mem.accountId,
+                    accountName: acc.name,
+                    reportDate: mem.reportDate,
+                    totalCommission: mem.totalCommission,
+                    currencySymbol: acc.region.currencySymbol,
+                    reconciledPayment: mem.reconciledPayment,
+                    clickCount: mem.clickCount,
+                    orderCount: mem.orderCount,
+                    itemsSoldCount: mem.itemsSoldCount,
+                    videoCount: acc.videoCount ?? mem.videoCount,
+                    status: mem.status,
+                    errorMessage: mem.errorMessage
+                ))
+            } else if let c = cachedById[acc.id] {
+                details.append(c)
+            } else {
+                let hasCookie = !acc.cookieOrToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                details.append(AccountCommissionDetail(
+                    accountId: acc.id,
+                    accountName: acc.name,
+                    reportDate: date,
+                    totalCommission: 0,
+                    currencySymbol: acc.region.currencySymbol,
+                    videoCount: acc.videoCount,
+                    status: hasCookie ? acc.status : "Chưa dán Cookie"
+                ))
+            }
+        }
+
+        let scopeKey = scopeSessionKey(date: date, market: market, group: group)
+        let allKey = scopeSessionKey(date: date, market: market, group: AccountGroups.allFilter)
+        let lastTime = sessionUpdatedTimeByScope[scopeKey]
+            ?? sessionUpdatedTimeByScope[allKey]
+            ?? cached.lastUpdatedTime
+        let totalCommission = details.reduce(Int64(0)) { $0 + $1.totalCommission }
+
+        return SummaryCommissionReport(
+            reportDate: date,
+            totalCommission: totalCommission,
+            reconciledPayment: 0,
+            receivedPayment: 0,
+            totalAccounts: accountsInScope.count,
+            lastUpdatedTime: lastTime,
+            isPaymentLoading: false,
+            accountDetails: details
+        )
+    }
 
     init() {
         self.apiService = ShopeeApiService()
@@ -169,7 +245,7 @@ final class MainViewModel: ObservableObject {
         onlyDeadFilter = false
         selectedAccountIds = []
         recomputeFilteredAccounts()
-        refreshData()
+        refreshData(force: false)
     }
 
     func setGroupFilter(_ group: String) {
@@ -178,7 +254,7 @@ final class MainViewModel: ObservableObject {
         selectedAccountIds = []
         googleSheetConfig = GoogleSheetPrefs.load(groupKey: group)
         recomputeFilteredAccounts()
-        refreshData()
+        refreshData(force: false)
     }
 
     func toggleSelectionMode() {
@@ -222,7 +298,7 @@ final class MainViewModel: ObservableObject {
             await loadAccounts()
             statusBanner = "Đã chuyển \(moved) TK sang nhóm \"\(cleanGrp)\""
             showToast("Đã chuyển \(moved) TK sang nhóm \"\(cleanGrp)\"")
-            await refreshDataAsync()
+            await refreshDataAsync(force: false)
         }
     }
 
@@ -236,7 +312,7 @@ final class MainViewModel: ObservableObject {
             await loadAccounts()
             statusBanner = "Đã xóa \(deleted) tài khoản"
             showToast("Đã xóa \(deleted) tài khoản")
-            await refreshDataAsync()
+            await refreshDataAsync(force: false)
         }
     }
 
@@ -331,7 +407,7 @@ final class MainViewModel: ObservableObject {
     func setSelectedDate(_ date: String) {
         selectedReportDate = date
         showDatePickerSheet = false
-        refreshData()
+        refreshData(force: false)
     }
 
     var canShiftDateForward: Bool {
@@ -355,7 +431,7 @@ final class MainViewModel: ObservableObject {
 
         let formatted = AppFormatters.makeDateFormatter("dd-MM-yyyy").string(from: targetStart)
         selectedReportDate = formatted
-        refreshData()
+        refreshData(force: false)
     }
 
     private func parsedAnchorDate(from dateStr: String) -> Date {
@@ -453,10 +529,10 @@ final class MainViewModel: ObservableObject {
 
     // MARK: - Commission Sync (Default: COMMISSION ONLY)
 
-    func refreshData() {
+    func refreshData(force: Bool = true) {
         refreshTask?.cancel()
         refreshTask = Task {
-            await refreshDataAsync()
+            await refreshDataAsync(force: force)
         }
     }
 
@@ -479,13 +555,39 @@ final class MainViewModel: ObservableObject {
         recomputeFilteredAccounts()
     }
 
-    func refreshDataAsync() async {
+    func refreshDataAsync(force: Bool = true) async {
         let targetDate = selectedReportDate
         let targetMode = reportMode
         let targetMarket = selectedMarketFilter
         let targetGroup = selectedGroupFilter
         let signCfg = phoneSignConfig
         let scopeLabel = targetGroup == AccountGroups.allFilter ? targetMarket.code : "\(targetMarket.code) • \(targetGroup)"
+
+        // Skip network re-scan when switching markets/groups/dates already synced in this session
+        if !force && isScopeSyncedInSession(date: targetDate, market: targetMarket, group: targetGroup) {
+            await loadAccounts()
+            let cached = await repository.getCachedSummaryReport(
+                reportDate: targetDate,
+                marketFilter: targetMarket,
+                groupFilter: targetGroup
+            )
+            guard !Task.isCancelled,
+                  selectedReportDate == targetDate,
+                  selectedMarketFilter == targetMarket,
+                  selectedGroupFilter == targetGroup else {
+                return
+            }
+            summaryReport = buildSessionSummary(
+                cached: cached,
+                accountsInScope: filteredAccounts,
+                date: targetDate,
+                market: targetMarket,
+                group: targetGroup
+            )
+            isLoading = false
+            statusBanner = nil
+            return
+        }
 
         isLoading = true
         await loadAccounts()
@@ -500,7 +602,13 @@ final class MainViewModel: ObservableObject {
               selectedGroupFilter == targetGroup else {
             return
         }
-        summaryReport = cached
+        summaryReport = buildSessionSummary(
+            cached: cached,
+            accountsInScope: filteredAccounts,
+            date: targetDate,
+            market: targetMarket,
+            group: targetGroup
+        )
         statusBanner = "Hoa hồng \(scopeLabel): 0/\(cached.totalAccounts)..."
 
         let report = await repository.getSummaryReport(
@@ -525,6 +633,15 @@ final class MainViewModel: ObservableObject {
               selectedGroupFilter == targetGroup else {
             return
         }
+        for d in report.accountDetails {
+            sessionDetailsCache["\(targetDate)|\(d.accountId)"] = d
+        }
+        let sKey = scopeSessionKey(date: targetDate, market: targetMarket, group: targetGroup)
+        syncedScopesInSession.insert(sKey)
+        if !report.lastUpdatedTime.isEmpty {
+            sessionUpdatedTimeByScope[sKey] = report.lastUpdatedTime
+        }
+
         await loadAccounts()
         summaryReport = report
         isLoading = false
@@ -894,6 +1011,7 @@ final class MainViewModel: ObservableObject {
     }
 
     private func replaceSingleAccountDetail(_ newDetail: AccountCommissionDetail) {
+        sessionDetailsCache["\(newDetail.reportDate)|\(newDetail.accountId)"] = newDetail
         guard let current = summaryReport else { return }
         var updated = current.accountDetails
         if let idx = updated.firstIndex(where: { $0.accountId == newDetail.accountId }) {
@@ -1621,6 +1739,9 @@ final class MainViewModel: ObservableObject {
                 }
 
                 await loadAccounts()
+                syncedScopesInSession.removeAll()
+                sessionDetailsCache.removeAll()
+                sessionUpdatedTimeByScope.removeAll()
                 let cached = await repo.getCachedSummaryReport(
                     reportDate: selectedReportDate,
                     marketFilter: selectedMarketFilter,

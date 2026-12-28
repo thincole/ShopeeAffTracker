@@ -130,6 +130,59 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var batchCookieJob: kotlinx.coroutines.Job? = null
     private var batchDeadSnapshot: List<ShopeeAccount> = emptyList()
     private val batchSilentRevivedIds: MutableSet<Long> = ConcurrentHashMap.newKeySet()
+    private val syncedScopesInSession: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val sessionDetailsCache = ConcurrentHashMap<String, AccountCommissionDetail>()
+    private val sessionUpdatedTimeByScope = ConcurrentHashMap<String, String>()
+
+    private fun scopeSessionKey(date: String, market: ShopeeRegion, group: String): String =
+        "$date|${market.code}|$group"
+
+    private fun isScopeSyncedInSession(date: String, market: ShopeeRegion, group: String): Boolean {
+        return syncedScopesInSession.contains(scopeSessionKey(date, market, AccountGroups.ALL_FILTER)) ||
+            syncedScopesInSession.contains(scopeSessionKey(date, market, group))
+    }
+
+    private fun buildSessionSummary(
+        cached: SummaryCommissionReport,
+        accountsInScope: List<ShopeeAccount>,
+        date: String,
+        market: ShopeeRegion,
+        group: String
+    ): SummaryCommissionReport {
+        val cachedById = cached.accountDetails.associateBy { it.accountId }
+        val details = accountsInScope.map { acc ->
+            val mem = sessionDetailsCache["$date|${acc.id}"]
+            if (mem != null) {
+                mem.copy(
+                    accountName = acc.name,
+                    currencySymbol = acc.region.currencySymbol,
+                    videoCount = acc.videoCount ?: mem.videoCount
+                )
+            } else {
+                cachedById[acc.id] ?: AccountCommissionDetail(
+                    accountId = acc.id,
+                    accountName = acc.name,
+                    reportDate = date,
+                    totalCommission = 0L,
+                    currencySymbol = acc.region.currencySymbol,
+                    videoCount = acc.videoCount,
+                    status = if (acc.cookieOrToken.isBlank()) "Chưa dán Cookie" else acc.status
+                )
+            }
+        }
+        val lastTime = sessionUpdatedTimeByScope[scopeSessionKey(date, market, group)]
+            ?: sessionUpdatedTimeByScope[scopeSessionKey(date, market, AccountGroups.ALL_FILTER)]
+            ?: cached.lastUpdatedTime
+        return SummaryCommissionReport(
+            reportDate = date,
+            totalCommission = details.sumOf { it.totalCommission },
+            reconciledPayment = 0L,
+            receivedPayment = 0L,
+            totalAccounts = accountsInScope.size,
+            lastUpdatedTime = lastTime,
+            accountDetails = details
+        )
+    }
 
     init {
         val dbHelper = AccountDatabaseHelper(application)
@@ -238,7 +291,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 selectedAccountIds = emptySet()
             )
         }
-        refreshData()
+        refreshData(force = false)
     }
 
     fun setGroupFilter(group: String) {
@@ -253,7 +306,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 selectedAccountIds = emptySet()
             )
         }
-        refreshData()
+        refreshData(force = false)
     }
 
     fun setSearchQuery(query: String) {
@@ -311,7 +364,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     statusBanner = "Đã chuyển $moved TK sang nhóm \"$cleanGrp\""
                 )
             }
-            refreshData()
+            refreshData(force = false)
         }
     }
 
@@ -327,7 +380,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     statusBanner = "Đã xóa $deleted tài khoản"
                 )
             }
-            refreshData()
+            refreshData(force = false)
         }
     }
 
@@ -360,7 +413,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 statusBanner = "Đã tạo nhóm \"$trimmed\""
             )
         }
-        refreshData()
+        refreshData(force = false)
         return true
     }
 
@@ -543,7 +596,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- Commission Sync (Default: COMMISSION ONLY) ---
 
-    fun refreshData() {
+    fun refreshData(force: Boolean = true) {
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
             val targetDate = _uiState.value.selectedReportDate
@@ -552,6 +605,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val targetGroup = _uiState.value.selectedGroupFilter
             val signCfg = _uiState.value.phoneSignConfig
             val scopeLabel = if (targetGroup == AccountGroups.ALL_FILTER) targetMarket.code else "${targetMarket.code} • $targetGroup"
+
+            // Skip network re-scan when switching markets/groups already synced in this session
+            if (!force && isScopeSyncedInSession(targetDate, targetMarket, targetGroup)) {
+                val cached = repository.getCachedSummaryReport(targetDate, targetMarket, targetGroup)
+                val accountsInScope = filterAccountsForUi(repository.getAllAccounts(), targetMarket, targetGroup)
+                val sessionSummary = buildSessionSummary(cached, accountsInScope, targetDate, targetMarket, targetGroup)
+                if (_uiState.value.selectedReportDate == targetDate &&
+                    _uiState.value.selectedMarketFilter == targetMarket &&
+                    _uiState.value.selectedGroupFilter == targetGroup
+                ) {
+                    _uiState.update {
+                        it.copy(
+                            summaryReport = sessionSummary,
+                            isLoading = false,
+                            statusBanner = null
+                        )
+                    }
+                }
+                return@launch
+            }
 
             _uiState.update {
                 it.copy(
@@ -562,11 +635,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 // Show cached totals immediately so screen never flashes 0
                 val cached = repository.getCachedSummaryReport(targetDate, targetMarket, targetGroup)
+                val accountsInScope = filterAccountsForUi(repository.getAllAccounts(), targetMarket, targetGroup)
+                val initialSummary = buildSessionSummary(cached, accountsInScope, targetDate, targetMarket, targetGroup)
                 if (_uiState.value.selectedReportDate == targetDate &&
                     _uiState.value.selectedMarketFilter == targetMarket &&
                     _uiState.value.selectedGroupFilter == targetGroup
                 ) {
-                    _uiState.update { it.copy(summaryReport = cached) }
+                    _uiState.update { it.copy(summaryReport = initialSummary) }
                 }
 
                 val report = repository.getSummaryReport(
@@ -590,6 +665,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 )
+                for (d in report.accountDetails) {
+                    sessionDetailsCache["$targetDate|${d.accountId}"] = d
+                }
+                val sKey = scopeSessionKey(targetDate, targetMarket, targetGroup)
+                syncedScopesInSession.add(sKey)
+                if (report.lastUpdatedTime.isNotBlank()) {
+                    sessionUpdatedTimeByScope[sKey] = report.lastUpdatedTime
+                }
+
                 if (_uiState.value.selectedReportDate == targetDate &&
                     _uiState.value.selectedMarketFilter == targetMarket &&
                     _uiState.value.selectedGroupFilter == targetGroup
@@ -980,6 +1064,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun replaceSingleAccountDetail(newDetail: AccountCommissionDetail) {
+        sessionDetailsCache["${newDetail.reportDate}|${newDetail.accountId}"] = newDetail
         _uiState.update { state ->
             val current = state.summaryReport ?: return@update state
             val updatedList = current.accountDetails.toMutableList()
@@ -1008,7 +1093,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { state ->
             val current = state.summaryReport ?: return@update state
             val updatedList = current.accountDetails.map {
-                if (it.accountId == accountId) transform(it) else it
+                if (it.accountId == accountId) {
+                    val patched = transform(it)
+                    sessionDetailsCache["${patched.reportDate}|${patched.accountId}"] = patched
+                    patched
+                } else {
+                    it
+                }
             }
             state.copy(summaryReport = current.copy(accountDetails = updatedList))
         }
@@ -1020,7 +1111,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setSelectedDate(date: String) {
         _uiState.update { it.copy(selectedReportDate = date, showDatePickerDialog = false) }
-        refreshData()
+        refreshData(force = false)
     }
 
     fun canShiftDateForward(dateStr: String): Boolean {
@@ -1832,6 +1923,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val reloadedFin = PhoneSignPrefs.loadFinanceSettings(app)
                 val reloadedSign = PhoneSignPrefs.load(app)
                 val reloadedSheet = PhoneSignPrefs.loadSheetConfig(app, _uiState.value.selectedGroupFilter)
+                syncedScopesInSession.clear()
+                sessionDetailsCache.clear()
+                sessionUpdatedTimeByScope.clear()
                 val cached = repository.getCachedSummaryReport(
                     _uiState.value.selectedReportDate,
                     _uiState.value.selectedMarketFilter,
