@@ -440,6 +440,8 @@ fun HomeScreen(viewModel: MainViewModel) {
                 rateFetchStatus = uiState.rateFetchStatus,
                 phoneSignConfig = uiState.phoneSignConfig,
                 phoneSignTestStatus = uiState.phoneSignTestStatus,
+                isBackupBusy = uiState.isBackupBusy,
+                backupStatusMessage = uiState.backupStatusMessage,
                 onSaveFinance = { cfg ->
                     viewModel.saveFinanceSettings(cfg)
                     Toast.makeText(context, "Đã lưu tỷ giá & tỷ lệ hoa hồng!", Toast.LENGTH_SHORT).show()
@@ -455,7 +457,7 @@ fun HomeScreen(viewModel: MainViewModel) {
                 },
                 onTestPhoneSign = { cfg -> viewModel.testPhoneSignConnection(cfg) },
                 onExportFullBackup = { exportBackupJsonLauncher.launch("ShopeeCD_FullBackup.json") },
-                onImportFullBackup = { importBackupJsonLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) }
+                onImportFullBackup = { importBackupJsonLauncher.launch(arrayOf("*/*")) }
             )
         } else {
         LazyColumn(
@@ -1021,6 +1023,8 @@ private fun SettingsTabScreen(
     rateFetchStatus: String,
     phoneSignConfig: PhoneSignConfig,
     phoneSignTestStatus: String,
+    isBackupBusy: Boolean,
+    backupStatusMessage: String,
     onSaveFinance: (FinanceSettingsConfig) -> Unit,
     onFetchLiveRates: () -> Unit,
     onSavePhoneSign: (PhoneSignConfig) -> Unit,
@@ -1340,6 +1344,7 @@ private fun SettingsTabScreen(
                 ) {
                     Button(
                         onClick = onExportFullBackup,
+                        enabled = !isBackupBusy,
                         modifier = Modifier
                             .weight(1f)
                             .height(42.dp),
@@ -1350,13 +1355,32 @@ private fun SettingsTabScreen(
                     }
                     OutlinedButton(
                         onClick = onImportFullBackup,
+                        enabled = !isBackupBusy,
                         modifier = Modifier
                             .weight(1f)
                             .height(42.dp),
                         shape = RoundedCornerShape(10.dp)
                     ) {
-                        Text("Khôi phục .JSON", color = ShopeeOrange, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        if (isBackupBusy) {
+                            CircularProgressIndicator(
+                                color = ShopeeOrange,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Đang xử lý...", color = ShopeeOrange, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                        } else {
+                            Text("Khôi phục .JSON", color = ShopeeOrange, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
                     }
+                }
+                if (backupStatusMessage.isNotBlank()) {
+                    Text(
+                        text = backupStatusMessage,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (backupStatusMessage.startsWith("Đã ")) Color(0xFF15803D) else if (backupStatusMessage.startsWith("Đang ")) TextSecondaryGray else ShopeeRed
+                    )
                 }
             }
         }

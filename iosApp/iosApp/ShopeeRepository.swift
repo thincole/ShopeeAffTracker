@@ -26,6 +26,13 @@ final class ShopeeRepository: @unchecked Sendable {
         return await storage.insertAccountsBatch(accounts)
     }
 
+    func restoreFullBackup(
+        accounts: [ShopeeAccount],
+        rawReports: [(accountKey: String, reportDate: String, commission: Int64, clicks: Int, orders: Int, itemsSold: Int)]
+    ) async -> (accountsCount: Int, reportsCount: Int) {
+        return await storage.restoreFullBackup(accounts: accounts, rawReports: rawReports)
+    }
+
     func updateAccount(_ account: ShopeeAccount) async {
         await storage.updateAccount(account)
     }

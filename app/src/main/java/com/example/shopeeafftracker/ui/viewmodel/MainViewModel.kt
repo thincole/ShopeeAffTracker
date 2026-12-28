@@ -20,10 +20,9 @@ import com.example.shopeeafftracker.data.model.ShopeeRegion
 import com.example.shopeeafftracker.data.model.SummaryCommissionReport
 import com.example.shopeeafftracker.data.remote.ShopeeApiService
 import com.example.shopeeafftracker.data.repository.ShopeeRepository
-import com.google.gson.GsonBuilder
-import com.google.gson.JsonArray
-import com.google.gson.JsonObject
-import com.google.gson.JsonParser
+import com.google.gson.stream.JsonReader
+import com.google.gson.stream.JsonToken
+import com.google.gson.stream.JsonWriter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -38,7 +37,9 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.InputStream
+import java.io.InputStreamReader
 import java.io.OutputStream
+import java.io.OutputStreamWriter
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -98,6 +99,8 @@ data class MainUiState(
     val financeSettings: FinanceSettingsConfig = FinanceSettingsConfig(),
     val isFetchingRates: Boolean = false,
     val rateFetchStatus: String = "",
+    val isBackupBusy: Boolean = false,
+    val backupStatusMessage: String = "",
     val googleSheetConfig: GoogleSheetSyncConfig = GoogleSheetSyncConfig(),
     val isSyncingSheet: Boolean = false,
     val sheetSyncStatus: String = "",
@@ -1413,6 +1416,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             onResult(false, "Không mở được file lưu")
             return
         }
+        _uiState.update { it.copy(isBackupBusy = true, backupStatusMessage = "Đang xuất file sao lưu JSON...") }
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val app = getApplication<Application>()
@@ -1423,241 +1427,438 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val finance = PhoneSignPrefs.loadFinanceSettings(app)
                 val phoneSign = PhoneSignPrefs.load(app)
 
-                val root = JsonObject()
-                root.addProperty("version", 1)
-                root.addProperty("exportedAt", SimpleDateFormat("dd-MM-yyyy HH:mm", Locale.US).format(Date()))
+                var exportedReports = 0
+                JsonWriter(OutputStreamWriter(outputStream, Charsets.UTF_8).buffered()).use { w ->
+                    w.beginObject()
+                    w.name("version").value(1)
+                    w.name("exportedAt").value(SimpleDateFormat("dd-MM-yyyy HH:mm", Locale.US).format(Date()))
 
-                val groupsArr = JsonArray()
-                savedGroups.forEach { groupsArr.add(it) }
-                root.add("savedGroups", groupsArr)
+                    w.name("savedGroups").beginArray()
+                    savedGroups.forEach { w.value(it) }
+                    w.endArray()
 
-                val finObj = JsonObject().apply {
-                    addProperty("sharePercent", finance.sharePercent)
-                    addProperty("phRateVnd", finance.phRateVnd)
-                    addProperty("idRateVnd", finance.idRateVnd)
-                    addProperty("myRateVnd", finance.myRateVnd)
-                    addProperty("thRateVnd", finance.thRateVnd)
+                    w.name("financeSettings").beginObject()
+                    w.name("sharePercent").value(finance.sharePercent)
+                    w.name("phRateVnd").value(finance.phRateVnd)
+                    w.name("idRateVnd").value(finance.idRateVnd)
+                    w.name("myRateVnd").value(finance.myRateVnd)
+                    w.name("thRateVnd").value(finance.thRateVnd)
+                    w.endObject()
+
+                    w.name("phoneSignConfig").beginObject()
+                    w.name("enabled").value(phoneSign.enabled)
+                    w.name("baseUrl").value(phoneSign.baseUrl)
+                    w.name("apiKey").value(phoneSign.apiKey)
+                    w.endObject()
+
+                    w.name("sheetConfigs").beginObject()
+                    val allSheetKeys = (listOf(AccountGroups.ALL_FILTER) + savedGroups).distinct()
+                    for (k in allSheetKeys) {
+                        val cfg = PhoneSignPrefs.loadSheetConfig(app, k)
+                        w.name(k).beginObject()
+                        w.name("sheetUrl").value(cfg.sheetUrl)
+                        w.name("defaultPassword").value(cfg.defaultPassword)
+                        w.name("onlyExisting").value(cfg.onlyExisting)
+                        w.name("codeCol").value(cfg.codeCol)
+                        w.name("vnCol").value(cfg.vnCol)
+                        w.name("phCol").value(cfg.phCol)
+                        w.name("idCol").value(cfg.idCol)
+                        w.name("myCol").value(cfg.myCol)
+                        w.name("thCol").value(cfg.thCol)
+                        w.endObject()
+                    }
+                    w.endObject()
+
+                    w.name("accounts").beginArray()
+                    for (acc in accountList) {
+                        w.beginObject()
+                        w.name("name").value(acc.name)
+                        w.name("cookieOrToken").value(acc.cookieOrToken)
+                        w.name("region").value(acc.region.name)
+                        w.name("groupName").value(acc.groupName.ifBlank { AccountGroups.DEFAULT_GROUP })
+                        w.name("loginUsername").value(acc.loginUsername)
+                        w.name("loginPassword").value(acc.loginPassword)
+                        w.name("status").value(acc.status)
+                        if (acc.videoCount != null) w.name("videoCount").value(acc.videoCount)
+                        w.endObject()
+                    }
+                    w.endArray()
+
+                    // Skip all-zero filler rows to keep backup compact & fast
+                    w.name("dailyReports").beginArray()
+                    for (r in reports) {
+                        if (r.totalCommission == 0L && r.clickCount == 0 && r.orderCount == 0 && r.itemsSold == 0) continue
+                        val acc = accById[r.accountId] ?: continue
+                        w.beginObject()
+                        w.name("accountName").value(acc.name)
+                        w.name("region").value(acc.region.name)
+                        w.name("groupName").value(acc.groupName.ifBlank { AccountGroups.DEFAULT_GROUP })
+                        w.name("reportDate").value(r.reportDate)
+                        w.name("totalCommission").value(r.totalCommission)
+                        w.name("clickCount").value(r.clickCount)
+                        w.name("orderCount").value(r.orderCount)
+                        w.name("itemsSold").value(r.itemsSold)
+                        w.endObject()
+                        exportedReports++
+                    }
+                    w.endArray()
+                    w.endObject()
                 }
-                root.add("financeSettings", finObj)
-
-                val signObj = JsonObject().apply {
-                    addProperty("enabled", phoneSign.enabled)
-                    addProperty("baseUrl", phoneSign.baseUrl)
-                    addProperty("apiKey", phoneSign.apiKey)
-                }
-                root.add("phoneSignConfig", signObj)
-
-                val sheetsObj = JsonObject()
-                val allSheetKeys = (listOf(AccountGroups.ALL_FILTER) + savedGroups).distinct()
-                for (k in allSheetKeys) {
-                    val cfg = PhoneSignPrefs.loadSheetConfig(app, k)
-                    sheetsObj.add(k, JsonObject().apply {
-                        addProperty("sheetUrl", cfg.sheetUrl)
-                        addProperty("defaultPassword", cfg.defaultPassword)
-                        addProperty("onlyExisting", cfg.onlyExisting)
-                        addProperty("codeCol", cfg.codeCol)
-                        addProperty("vnCol", cfg.vnCol)
-                        addProperty("phCol", cfg.phCol)
-                        addProperty("idCol", cfg.idCol)
-                        addProperty("myCol", cfg.myCol)
-                        addProperty("thCol", cfg.thCol)
-                    })
-                }
-                root.add("sheetConfigs", sheetsObj)
-
-                val accArr = JsonArray()
-                for (acc in accountList) {
-                    accArr.add(JsonObject().apply {
-                        addProperty("name", acc.name)
-                        addProperty("cookieOrToken", acc.cookieOrToken)
-                        addProperty("region", acc.region.name)
-                        addProperty("groupName", acc.groupName.ifBlank { AccountGroups.DEFAULT_GROUP })
-                        addProperty("loginUsername", acc.loginUsername)
-                        addProperty("loginPassword", acc.loginPassword)
-                        addProperty("status", acc.status)
-                        if (acc.videoCount != null) addProperty("videoCount", acc.videoCount)
-                    })
-                }
-                root.add("accounts", accArr)
-
-                val repArr = JsonArray()
-                for (r in reports) {
-                    val acc = accById[r.accountId] ?: continue
-                    repArr.add(JsonObject().apply {
-                        addProperty("accountName", acc.name)
-                        addProperty("region", acc.region.name)
-                        addProperty("groupName", acc.groupName.ifBlank { AccountGroups.DEFAULT_GROUP })
-                        addProperty("reportDate", r.reportDate)
-                        addProperty("totalCommission", r.totalCommission)
-                        addProperty("clickCount", r.clickCount)
-                        addProperty("orderCount", r.orderCount)
-                        addProperty("itemsSold", r.itemsSold)
-                    })
-                }
-                root.add("dailyReports", repArr)
-
-                val gson = GsonBuilder().setPrettyPrinting().create()
-                outputStream.bufferedWriter().use { writer ->
-                    writer.write(gson.toJson(root))
-                }
-                val msg = "Đã sao lưu ${accountList.size} TK, ${reports.size} báo cáo ngày & cấu hình ra file JSON!"
+                val msg = "Đã sao lưu ${accountList.size} TK, $exportedReports báo cáo ngày & cấu hình ra file JSON!"
                 withContext(Dispatchers.Main) {
-                    _uiState.update { it.copy(statusBanner = msg) }
+                    _uiState.update { it.copy(isBackupBusy = false, backupStatusMessage = msg, statusBanner = msg) }
                     onResult(true, msg)
                 }
             } catch (e: Exception) {
                 val msg = "Lỗi sao lưu JSON: ${e.localizedMessage ?: "Không rõ"}"
-                withContext(Dispatchers.Main) { onResult(false, msg) }
+                withContext(Dispatchers.Main) {
+                    _uiState.update { it.copy(isBackupBusy = false, backupStatusMessage = msg) }
+                    onResult(false, msg)
+                }
             }
         }
     }
 
     fun importFullBackupJsonStream(inputStream: InputStream?, onResult: (Boolean, String) -> Unit) {
         if (inputStream == null) {
-            onResult(false, "Không đọc được file sao lưu")
+            val msg = "Không đọc được file sao lưu"
+            _uiState.update { it.copy(isBackupBusy = false, backupStatusMessage = msg) }
+            onResult(false, msg)
             return
         }
+        _uiState.update { it.copy(isBackupBusy = true, backupStatusMessage = "Đang đọc & khôi phục file JSON...") }
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val app = getApplication<Application>()
-                val raw = inputStream.bufferedReader().use { it.readText() }
-                val root = JsonParser.parseString(raw).asJsonObject
-
                 val restoredGroups = LinkedHashSet<String>()
                 restoredGroups.addAll(PhoneSignPrefs.loadSavedGroups(app))
-                if (root.has("savedGroups") && root.get("savedGroups").isJsonArray) {
-                    for (el in root.getAsJsonArray("savedGroups")) {
-                        val g = el.asString.trim()
-                        if (g.isNotEmpty() && g != AccountGroups.ALL_FILTER) restoredGroups.add(g)
+                val parsedAccounts = ArrayList<ShopeeAccount>()
+
+                data class RawBackupReport(
+                    val accountName: String,
+                    val region: String,
+                    val groupName: String,
+                    val reportDate: String,
+                    val totalCommission: Long,
+                    val clickCount: Int,
+                    val orderCount: Int,
+                    val itemsSold: Int
+                )
+                val rawReports = ArrayList<RawBackupReport>()
+                var parsedFin: FinanceSettingsConfig? = null
+                var parsedSign: PhoneSignConfig? = null
+                val parsedSheets = LinkedHashMap<String, GoogleSheetSyncConfig>()
+
+                fun nextStringSafe(reader: JsonReader): String {
+                    return when (reader.peek()) {
+                        JsonToken.NULL -> { reader.nextNull(); "" }
+                        JsonToken.STRING -> reader.nextString()
+                        JsonToken.NUMBER -> reader.nextString()
+                        JsonToken.BOOLEAN -> reader.nextBoolean().toString()
+                        else -> { reader.skipValue(); "" }
                     }
                 }
 
-                val parsedAccounts = ArrayList<ShopeeAccount>()
-                if (root.has("accounts") && root.get("accounts").isJsonArray) {
-                    for (el in root.getAsJsonArray("accounts")) {
-                        val o = el.asJsonObject
-                        val name = o.get("name")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
-                        if (name.isEmpty()) continue
-                        val regionStr = o.get("region")?.takeIf { it.isJsonPrimitive }?.asString?.uppercase(Locale.US) ?: "VN"
-                        val region = runCatching { ShopeeRegion.valueOf(regionStr) }.getOrDefault(ShopeeRegion.VN)
-                        val grp = o.get("groupName")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
-                            .ifEmpty { AccountGroups.DEFAULT_GROUP }
-                        restoredGroups.add(grp)
-                        val vc = o.get("videoCount")?.takeIf { it.isJsonPrimitive }?.asInt
-                        parsedAccounts.add(
-                            ShopeeAccount(
-                                name = name,
-                                cookieOrToken = o.get("cookieOrToken")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
-                                region = region,
-                                groupName = grp,
-                                loginUsername = o.get("loginUsername")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
-                                loginPassword = o.get("loginPassword")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
-                                status = o.get("status")?.takeIf { it.isJsonPrimitive }?.asString?.ifBlank { "Hoạt động" } ?: "Hoạt động",
-                                videoCount = vc
-                            )
-                        )
+                fun nextLongSafe(reader: JsonReader): Long {
+                    return when (reader.peek()) {
+                        JsonToken.NULL -> { reader.nextNull(); 0L }
+                        JsonToken.NUMBER -> runCatching { reader.nextLong() }.getOrElse { runCatching { reader.nextDouble().toLong() }.getOrDefault(0L) }
+                        JsonToken.STRING -> reader.nextString().trim().toDoubleOrNull()?.toLong() ?: 0L
+                        else -> { reader.skipValue(); 0L }
                     }
+                }
+
+                fun nextDoubleSafe(reader: JsonReader, fallback: Double): Double {
+                    return when (reader.peek()) {
+                        JsonToken.NULL -> { reader.nextNull(); fallback }
+                        JsonToken.NUMBER -> runCatching { reader.nextDouble() }.getOrDefault(fallback)
+                        JsonToken.STRING -> reader.nextString().trim().replace(',', '.').toDoubleOrNull() ?: fallback
+                        else -> { reader.skipValue(); fallback }
+                    }
+                }
+
+                fun nextBoolSafe(reader: JsonReader, fallback: Boolean): Boolean {
+                    return when (reader.peek()) {
+                        JsonToken.NULL -> { reader.nextNull(); fallback }
+                        JsonToken.BOOLEAN -> reader.nextBoolean()
+                        JsonToken.NUMBER -> reader.nextInt() != 0
+                        JsonToken.STRING -> reader.nextString().equals("true", ignoreCase = true)
+                        else -> { reader.skipValue(); fallback }
+                    }
+                }
+
+                // Stream-parse directly from InputStream (constant low RAM even for 10+ MB backups)
+                JsonReader(InputStreamReader(inputStream, Charsets.UTF_8).buffered()).use { reader ->
+                    reader.isLenient = true
+                    reader.beginObject()
+                    while (reader.hasNext()) {
+                        when (reader.nextName()) {
+                            "savedGroups" -> {
+                                if (reader.peek() == JsonToken.BEGIN_ARRAY) {
+                                    reader.beginArray()
+                                    while (reader.hasNext()) {
+                                        val g = nextStringSafe(reader).trim()
+                                        if (g.isNotEmpty() && g != AccountGroups.ALL_FILTER) restoredGroups.add(g)
+                                    }
+                                    reader.endArray()
+                                } else reader.skipValue()
+                            }
+                            "accounts" -> {
+                                if (reader.peek() == JsonToken.BEGIN_ARRAY) {
+                                    reader.beginArray()
+                                    while (reader.hasNext()) {
+                                        if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+                                            reader.skipValue()
+                                            continue
+                                        }
+                                        var name = ""
+                                        var cookie = ""
+                                        var regStr = "VN"
+                                        var grp = AccountGroups.DEFAULT_GROUP
+                                        var loginU = ""
+                                        var loginP = ""
+                                        var status = "Hoạt động"
+                                        var videoCount: Int? = null
+                                        reader.beginObject()
+                                        while (reader.hasNext()) {
+                                            when (reader.nextName()) {
+                                                "name" -> name = nextStringSafe(reader).trim()
+                                                "cookieOrToken" -> cookie = nextStringSafe(reader)
+                                                "region" -> regStr = nextStringSafe(reader).trim().uppercase(Locale.US)
+                                                "groupName" -> grp = nextStringSafe(reader).trim().ifEmpty { AccountGroups.DEFAULT_GROUP }
+                                                "loginUsername" -> loginU = nextStringSafe(reader)
+                                                "loginPassword" -> loginP = nextStringSafe(reader)
+                                                "status" -> status = nextStringSafe(reader).ifBlank { "Hoạt động" }
+                                                "videoCount" -> {
+                                                    if (reader.peek() == JsonToken.NULL) reader.nextNull()
+                                                    else videoCount = nextLongSafe(reader).toInt()
+                                                }
+                                                else -> reader.skipValue()
+                                            }
+                                        }
+                                        reader.endObject()
+                                        if (name.isNotEmpty()) {
+                                            val region = runCatching { ShopeeRegion.valueOf(regStr) }.getOrDefault(ShopeeRegion.VN)
+                                            restoredGroups.add(grp)
+                                            parsedAccounts.add(
+                                                ShopeeAccount(
+                                                    name = name,
+                                                    cookieOrToken = cookie,
+                                                    region = region,
+                                                    groupName = grp,
+                                                    loginUsername = loginU,
+                                                    loginPassword = loginP,
+                                                    status = status,
+                                                    videoCount = videoCount
+                                                )
+                                            )
+                                        }
+                                    }
+                                    reader.endArray()
+                                } else reader.skipValue()
+                            }
+                            "dailyReports" -> {
+                                if (reader.peek() == JsonToken.BEGIN_ARRAY) {
+                                    reader.beginArray()
+                                    while (reader.hasNext()) {
+                                        if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+                                            reader.skipValue()
+                                            continue
+                                        }
+                                        var aName = ""
+                                        var regStr = "VN"
+                                        var grp = AccountGroups.DEFAULT_GROUP
+                                        var rDate = ""
+                                        var comm = 0L
+                                        var clicks = 0
+                                        var orders = 0
+                                        var items = 0
+                                        reader.beginObject()
+                                        while (reader.hasNext()) {
+                                            when (reader.nextName()) {
+                                                "accountName" -> aName = nextStringSafe(reader).trim()
+                                                "region" -> regStr = nextStringSafe(reader).trim().uppercase(Locale.US)
+                                                "groupName" -> grp = nextStringSafe(reader).trim().ifEmpty { AccountGroups.DEFAULT_GROUP }
+                                                "reportDate" -> rDate = nextStringSafe(reader).trim()
+                                                "totalCommission" -> comm = nextLongSafe(reader)
+                                                "clickCount" -> clicks = nextLongSafe(reader).toInt()
+                                                "orderCount" -> orders = nextLongSafe(reader).toInt()
+                                                "itemsSold" -> items = nextLongSafe(reader).toInt()
+                                                else -> reader.skipValue()
+                                            }
+                                        }
+                                        reader.endObject()
+                                        // Skip all-zero filler rows to speed up large restores
+                                        if (aName.isNotEmpty() && rDate.isNotEmpty() && (comm != 0L || clicks != 0 || orders != 0 || items != 0)) {
+                                            rawReports.add(RawBackupReport(aName, regStr, grp, rDate, comm, clicks, orders, items))
+                                        }
+                                    }
+                                    reader.endArray()
+                                } else reader.skipValue()
+                            }
+                            "financeSettings" -> {
+                                if (reader.peek() == JsonToken.BEGIN_OBJECT) {
+                                    var share = 63.0
+                                    var phR = 446.0
+                                    var idR = 1.56
+                                    var myR = 6918.0
+                                    var thR = 842.0
+                                    reader.beginObject()
+                                    while (reader.hasNext()) {
+                                        when (reader.nextName()) {
+                                            "sharePercent" -> share = nextDoubleSafe(reader, 63.0)
+                                            "phRateVnd" -> phR = nextDoubleSafe(reader, 446.0)
+                                            "idRateVnd" -> idR = nextDoubleSafe(reader, 1.56)
+                                            "myRateVnd" -> myR = nextDoubleSafe(reader, 6918.0)
+                                            "thRateVnd" -> thR = nextDoubleSafe(reader, 842.0)
+                                            else -> reader.skipValue()
+                                        }
+                                    }
+                                    reader.endObject()
+                                    parsedFin = FinanceSettingsConfig(
+                                        sharePercent = share.coerceIn(0.1, 100.0),
+                                        phRateVnd = if (phR > 0) phR else 446.0,
+                                        idRateVnd = if (idR > 0) idR else 1.56,
+                                        myRateVnd = if (myR > 0) myR else 6918.0,
+                                        thRateVnd = if (thR > 0) thR else 842.0
+                                    )
+                                } else reader.skipValue()
+                            }
+                            "phoneSignConfig" -> {
+                                if (reader.peek() == JsonToken.BEGIN_OBJECT) {
+                                    var en = true
+                                    var url = "https://sign.aptm.io.vn"
+                                    var key = ""
+                                    reader.beginObject()
+                                    while (reader.hasNext()) {
+                                        when (reader.nextName()) {
+                                            "enabled" -> en = nextBoolSafe(reader, true)
+                                            "baseUrl" -> url = nextStringSafe(reader).trim().ifEmpty { "https://sign.aptm.io.vn" }
+                                            "apiKey" -> key = nextStringSafe(reader).trim()
+                                            else -> reader.skipValue()
+                                        }
+                                    }
+                                    reader.endObject()
+                                    parsedSign = PhoneSignConfig(enabled = en, baseUrl = url, apiKey = key)
+                                } else reader.skipValue()
+                            }
+                            "sheetConfigs" -> {
+                                if (reader.peek() == JsonToken.BEGIN_OBJECT) {
+                                    reader.beginObject()
+                                    while (reader.hasNext()) {
+                                        val grpKey = reader.nextName()
+                                        if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+                                            reader.skipValue()
+                                            continue
+                                        }
+                                        var sUrl = GoogleSheetSyncConfig.DEFAULT_GOOGLE_SHEET_URL
+                                        var sPass = ""
+                                        var sOnly = true
+                                        var cCode = ""
+                                        var cVn = ""
+                                        var cPh = ""
+                                        var cId = ""
+                                        var cMy = ""
+                                        var cTh = ""
+                                        reader.beginObject()
+                                        while (reader.hasNext()) {
+                                            when (reader.nextName()) {
+                                                "sheetUrl" -> sUrl = nextStringSafe(reader).trim().ifEmpty { GoogleSheetSyncConfig.DEFAULT_GOOGLE_SHEET_URL }
+                                                "defaultPassword" -> sPass = nextStringSafe(reader).trim()
+                                                "onlyExisting" -> sOnly = nextBoolSafe(reader, true)
+                                                "codeCol" -> cCode = GoogleSheetSyncConfig.normalizeColumnInput(nextStringSafe(reader))
+                                                "vnCol" -> cVn = GoogleSheetSyncConfig.normalizeColumnInput(nextStringSafe(reader))
+                                                "phCol" -> cPh = GoogleSheetSyncConfig.normalizeColumnInput(nextStringSafe(reader))
+                                                "idCol" -> cId = GoogleSheetSyncConfig.normalizeColumnInput(nextStringSafe(reader))
+                                                "myCol" -> cMy = GoogleSheetSyncConfig.normalizeColumnInput(nextStringSafe(reader))
+                                                "thCol" -> cTh = GoogleSheetSyncConfig.normalizeColumnInput(nextStringSafe(reader))
+                                                else -> reader.skipValue()
+                                            }
+                                        }
+                                        reader.endObject()
+                                        parsedSheets[grpKey] = GoogleSheetSyncConfig(
+                                            sheetUrl = sUrl,
+                                            defaultPassword = sPass,
+                                            onlyExisting = sOnly,
+                                            codeCol = cCode,
+                                            vnCol = cVn,
+                                            phCol = cPh,
+                                            idCol = cId,
+                                            myCol = cMy,
+                                            thCol = cTh
+                                        )
+                                    }
+                                    reader.endObject()
+                                } else reader.skipValue()
+                            }
+                            else -> reader.skipValue()
+                        }
+                    }
+                    reader.endObject()
                 }
 
                 PhoneSignPrefs.saveSavedGroups(app, restoredGroups.toList())
                 val accCount = if (parsedAccounts.isNotEmpty()) repository.addAccountsBatch(parsedAccounts) else 0
 
-                // Map (name, region, group) -> accountId to restore daily report history
                 val currentAccounts = repository.getAllAccounts()
-                val idByKey = HashMap<String, Long>()
+                val idByKey = HashMap<String, Long>(currentAccounts.size * 2)
                 for (a in currentAccounts) {
                     val key = "${a.name}|${a.region.name}|${a.groupName.ifBlank { AccountGroups.DEFAULT_GROUP }}"
                     idByKey[key] = a.id
                 }
 
-                val toSaveReports = ArrayList<AccountDatabaseHelper.StoredDailyReport>()
-                if (root.has("dailyReports") && root.get("dailyReports").isJsonArray) {
-                    for (el in root.getAsJsonArray("dailyReports")) {
-                        val o = el.asJsonObject
-                        val aName = o.get("accountName")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
-                        val regStr = o.get("region")?.takeIf { it.isJsonPrimitive }?.asString?.uppercase(Locale.US) ?: "VN"
-                        val grp = o.get("groupName")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
-                            .ifEmpty { AccountGroups.DEFAULT_GROUP }
-                        val rDate = o.get("reportDate")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
-                        val accId = idByKey["$aName|$regStr|$grp"] ?: continue
-                        if (rDate.isEmpty()) continue
-                        toSaveReports.add(
-                            AccountDatabaseHelper.StoredDailyReport(
-                                accountId = accId,
-                                reportDate = rDate,
-                                totalCommission = o.get("totalCommission")?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L,
-                                clickCount = o.get("clickCount")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0,
-                                orderCount = o.get("orderCount")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0,
-                                itemsSold = o.get("itemsSold")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0
-                            )
+                val toSaveReports = ArrayList<AccountDatabaseHelper.StoredDailyReport>(rawReports.size)
+                for (r in rawReports) {
+                    val accId = idByKey["${r.accountName}|${r.region}|${r.groupName}"] ?: continue
+                    toSaveReports.add(
+                        AccountDatabaseHelper.StoredDailyReport(
+                            accountId = accId,
+                            reportDate = r.reportDate,
+                            totalCommission = r.totalCommission,
+                            clickCount = r.clickCount,
+                            orderCount = r.orderCount,
+                            itemsSold = r.itemsSold
                         )
-                    }
+                    )
                 }
                 val repCount = repository.saveDailyReportsBatch(toSaveReports)
 
-                if (root.has("financeSettings") && root.get("financeSettings").isJsonObject) {
-                    val f = root.getAsJsonObject("financeSettings")
-                    val fin = FinanceSettingsConfig(
-                        sharePercent = (f.get("sharePercent")?.takeIf { it.isJsonPrimitive }?.asDouble ?: 63.0).coerceIn(0.1, 100.0),
-                        phRateVnd = f.get("phRateVnd")?.takeIf { it.isJsonPrimitive }?.asDouble?.takeIf { it > 0 } ?: 446.0,
-                        idRateVnd = f.get("idRateVnd")?.takeIf { it.isJsonPrimitive }?.asDouble?.takeIf { it > 0 } ?: 1.56,
-                        myRateVnd = f.get("myRateVnd")?.takeIf { it.isJsonPrimitive }?.asDouble?.takeIf { it > 0 } ?: 6918.0,
-                        thRateVnd = f.get("thRateVnd")?.takeIf { it.isJsonPrimitive }?.asDouble?.takeIf { it > 0 } ?: 842.0
-                    )
-                    PhoneSignPrefs.saveFinanceSettings(app, fin)
-                }
-
-                if (root.has("phoneSignConfig") && root.get("phoneSignConfig").isJsonObject) {
-                    val s = root.getAsJsonObject("phoneSignConfig")
-                    val sign = PhoneSignConfig(
-                        enabled = s.get("enabled")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: true,
-                        baseUrl = s.get("baseUrl")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty().ifEmpty { "https://sign.aptm.io.vn" },
-                        apiKey = s.get("apiKey")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
-                    )
-                    PhoneSignPrefs.save(app, sign)
-                }
-
-                if (root.has("sheetConfigs") && root.get("sheetConfigs").isJsonObject) {
-                    val sheets = root.getAsJsonObject("sheetConfigs")
-                    for ((k, v) in sheets.entrySet()) {
-                        if (!v.isJsonObject) continue
-                        val so = v.asJsonObject
-                        val cfg = GoogleSheetSyncConfig(
-                            sheetUrl = so.get("sheetUrl")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
-                                .ifEmpty { GoogleSheetSyncConfig.DEFAULT_GOOGLE_SHEET_URL },
-                            defaultPassword = so.get("defaultPassword")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty(),
-                            onlyExisting = so.get("onlyExisting")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: true,
-                            codeCol = GoogleSheetSyncConfig.normalizeColumnInput(so.get("codeCol")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()),
-                            vnCol = GoogleSheetSyncConfig.normalizeColumnInput(so.get("vnCol")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()),
-                            phCol = GoogleSheetSyncConfig.normalizeColumnInput(so.get("phCol")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()),
-                            idCol = GoogleSheetSyncConfig.normalizeColumnInput(so.get("idCol")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()),
-                            myCol = GoogleSheetSyncConfig.normalizeColumnInput(so.get("myCol")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()),
-                            thCol = GoogleSheetSyncConfig.normalizeColumnInput(so.get("thCol")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty())
-                        )
-                        PhoneSignPrefs.saveSheetConfig(app, cfg, k)
-                    }
+                parsedFin?.let { PhoneSignPrefs.saveFinanceSettings(app, it) }
+                parsedSign?.let { PhoneSignPrefs.save(app, it) }
+                for ((k, cfg) in parsedSheets) {
+                    PhoneSignPrefs.saveSheetConfig(app, cfg, k)
                 }
 
                 val reloadedFin = PhoneSignPrefs.loadFinanceSettings(app)
                 val reloadedSign = PhoneSignPrefs.load(app)
                 val reloadedSheet = PhoneSignPrefs.loadSheetConfig(app, _uiState.value.selectedGroupFilter)
-                val msg = "Đã khôi phục $accCount TK, $repCount báo cáo ngày & toàn bộ cài đặt!"
+                val cached = repository.getCachedSummaryReport(
+                    _uiState.value.selectedReportDate,
+                    _uiState.value.selectedMarketFilter,
+                    _uiState.value.selectedGroupFilter
+                )
+                val msg = "Đã khôi phục $accCount TK, $repCount báo cáo có số liệu & toàn bộ cài đặt!"
 
                 withContext(Dispatchers.Main) {
                     _uiState.update {
                         it.copy(
+                            isBackupBusy = false,
+                            backupStatusMessage = msg,
                             financeSettings = reloadedFin,
                             phoneSignConfig = reloadedSign,
                             googleSheetConfig = reloadedSheet,
+                            summaryReport = cached,
                             statusBanner = msg
                         )
                     }
                     onResult(true, msg)
-                    refreshData()
                 }
             } catch (e: Exception) {
-                val msg = "File sao lưu JSON không hợp lệ: ${e.localizedMessage ?: "Lỗi định dạng"}"
-                withContext(Dispatchers.Main) { onResult(false, msg) }
+                val msg = "Lỗi khôi phục JSON: ${e.localizedMessage ?: e.javaClass.simpleName}"
+                withContext(Dispatchers.Main) {
+                    _uiState.update { it.copy(isBackupBusy = false, backupStatusMessage = msg) }
+                    onResult(false, msg)
+                }
             }
         }
     }

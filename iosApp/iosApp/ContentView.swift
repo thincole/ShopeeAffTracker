@@ -59,12 +59,19 @@ struct ContentView: View {
                         rateFetchStatus: viewModel.rateFetchStatus,
                         phoneSignConfig: viewModel.phoneSignConfig,
                         phoneSignTestStatus: viewModel.phoneSignTestStatus,
+                        isBackupBusy: viewModel.isBackupBusy,
+                        backupStatusMessage: viewModel.backupStatusMessage,
+                        isShowingBackupExporter: $viewModel.isShowingBackupExporter,
+                        isShowingBackupImporter: $viewModel.isShowingBackupImporter,
+                        backupDocument: viewModel.backupDocument,
                         onSaveFinance: { cfg in viewModel.saveFinanceSettings(cfg) },
                         onFetchLiveRates: { viewModel.fetchLiveExchangeRates() },
                         onSavePhoneSign: { cfg in viewModel.savePhoneSignConfig(cfg) },
                         onTestPhoneSign: { cfg in viewModel.testPhoneSignConnection(cfg) },
                         onExportFullBackup: { viewModel.prepareFullBackupJson() },
-                        onImportFullBackup: { viewModel.isShowingBackupImporter = true }
+                        onImportFullBackup: { viewModel.isShowingBackupImporter = true },
+                        onBackupExportResult: { res in viewModel.handleBackupExportResult(res) },
+                        onBackupImportResult: { res in viewModel.handleBackupImportResult(res) }
                     )
                     .tabItem {
                         Image(systemName: "gearshape.fill")
@@ -76,27 +83,6 @@ struct ContentView: View {
             }
         }
         .overlay(toastOverlay, alignment: .bottom)
-        .background(
-            Color.clear
-                .fileImporter(
-                    isPresented: $viewModel.isShowingBackupImporter,
-                    allowedContentTypes: [.json, .plainText],
-                    allowsMultipleSelection: false
-                ) { result in
-                    viewModel.handleBackupImportResult(result)
-                }
-        )
-        .background(
-            Color.clear
-                .fileExporter(
-                    isPresented: $viewModel.isShowingBackupExporter,
-                    document: viewModel.backupDocument,
-                    contentType: .json,
-                    defaultFilename: "ShopeeCD_FullBackup.json"
-                ) { result in
-                    viewModel.handleBackupExportResult(result)
-                }
-        )
     }
 
     private var mainHomeBody: some View {
@@ -1059,12 +1045,19 @@ private struct SettingsTabView: View {
     let rateFetchStatus: String
     let phoneSignConfig: PhoneSignConfig
     let phoneSignTestStatus: String
+    let isBackupBusy: Bool
+    let backupStatusMessage: String
+    @Binding var isShowingBackupExporter: Bool
+    @Binding var isShowingBackupImporter: Bool
+    let backupDocument: ShopeeBackupJsonDocument
     let onSaveFinance: (FinanceSettingsConfig) -> Void
     let onFetchLiveRates: () -> Void
     let onSavePhoneSign: (PhoneSignConfig) -> Void
     let onTestPhoneSign: (PhoneSignConfig) -> Void
     let onExportFullBackup: () -> Void
     let onImportFullBackup: () -> Void
+    let onBackupExportResult: (Result<URL, Error>) -> Void
+    let onBackupImportResult: (Result<[URL], Error>) -> Void
 
     @State private var shareStr: String
     @State private var phRateStr: String
@@ -1085,12 +1078,19 @@ private struct SettingsTabView: View {
         rateFetchStatus: String,
         phoneSignConfig: PhoneSignConfig,
         phoneSignTestStatus: String,
+        isBackupBusy: Bool,
+        backupStatusMessage: String,
+        isShowingBackupExporter: Binding<Bool>,
+        isShowingBackupImporter: Binding<Bool>,
+        backupDocument: ShopeeBackupJsonDocument,
         onSaveFinance: @escaping (FinanceSettingsConfig) -> Void,
         onFetchLiveRates: @escaping () -> Void,
         onSavePhoneSign: @escaping (PhoneSignConfig) -> Void,
         onTestPhoneSign: @escaping (PhoneSignConfig) -> Void,
         onExportFullBackup: @escaping () -> Void,
-        onImportFullBackup: @escaping () -> Void
+        onImportFullBackup: @escaping () -> Void,
+        onBackupExportResult: @escaping (Result<URL, Error>) -> Void,
+        onBackupImportResult: @escaping (Result<[URL], Error>) -> Void
     ) {
         self.appVersion = appVersion
         self.totalAccounts = totalAccounts
@@ -1100,12 +1100,19 @@ private struct SettingsTabView: View {
         self.rateFetchStatus = rateFetchStatus
         self.phoneSignConfig = phoneSignConfig
         self.phoneSignTestStatus = phoneSignTestStatus
+        self.isBackupBusy = isBackupBusy
+        self.backupStatusMessage = backupStatusMessage
+        self._isShowingBackupExporter = isShowingBackupExporter
+        self._isShowingBackupImporter = isShowingBackupImporter
+        self.backupDocument = backupDocument
         self.onSaveFinance = onSaveFinance
         self.onFetchLiveRates = onFetchLiveRates
         self.onSavePhoneSign = onSavePhoneSign
         self.onTestPhoneSign = onTestPhoneSign
         self.onExportFullBackup = onExportFullBackup
         self.onImportFullBackup = onImportFullBackup
+        self.onBackupExportResult = onBackupExportResult
+        self.onBackupImportResult = onBackupImportResult
 
         _shareStr = State(initialValue: Self.cleanNumber(financeSettings.sharePercent))
         _phRateStr = State(initialValue: Self.cleanNumber(financeSettings.phRateVnd))
@@ -1347,26 +1354,57 @@ private struct SettingsTabView: View {
                                 .foregroundColor(.white)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 10)
-                                .background(AppTheme.shopeeOrange)
+                                .background(isBackupBusy ? AppTheme.shopeeOrange.opacity(0.5) : AppTheme.shopeeOrange)
                                 .cornerRadius(10)
                         }
                         .buttonStyle(.borderless)
+                        .disabled(isBackupBusy)
+                        .fileExporter(
+                            isPresented: $isShowingBackupExporter,
+                            document: backupDocument,
+                            contentType: .json,
+                            defaultFilename: "ShopeeCD_FullBackup.json",
+                            onCompletion: onBackupExportResult
+                        )
 
                         Button(action: {
                             dismissKeyboard()
                             onImportFullBackup()
                         }) {
-                            Text("Khôi phục .JSON")
-                                .font(.system(size: 13, weight: .bold))
-                                .foregroundColor(AppTheme.shopeeOrange)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
-                                .background(AppTheme.shopeeOrangeLight)
-                                .cornerRadius(10)
+                            HStack(spacing: 5) {
+                                if isBackupBusy {
+                                    ProgressView()
+                                        .progressViewStyle(CircularProgressViewStyle(tint: AppTheme.shopeeOrange))
+                                        .scaleEffect(0.75)
+                                }
+                                Text(isBackupBusy ? "Đang xử lý..." : "Khôi phục .JSON")
+                                    .font(.system(size: 13, weight: .bold))
+                                    .foregroundColor(AppTheme.shopeeOrange)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(AppTheme.shopeeOrangeLight)
+                            .cornerRadius(10)
                         }
                         .buttonStyle(.borderless)
+                        .disabled(isBackupBusy)
+                        .fileImporter(
+                            isPresented: $isShowingBackupImporter,
+                            allowedContentTypes: [.json, .plainText, .data, .item],
+                            allowsMultipleSelection: false,
+                            onCompletion: onBackupImportResult
+                        )
                     }
                     .padding(.vertical, 4)
+
+                    if !backupStatusMessage.isEmpty {
+                        Text(backupStatusMessage)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundColor(
+                                backupStatusMessage.hasPrefix("Đã ") ? .green :
+                                (backupStatusMessage.hasPrefix("Đang ") || backupStatusMessage.hasPrefix("Sẵn sàng") ? AppTheme.textSecondaryGray : AppTheme.shopeeRed)
+                            )
+                    }
                 }
 
                 Section(header: Text("Thông tin")) {

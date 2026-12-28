@@ -224,31 +224,39 @@ class AccountDatabaseHelper(context: Context) :
     }
 
     fun insertAccountsBatch(accounts: List<ShopeeAccount>): Int {
+        if (accounts.isEmpty()) return 0
         val db = writableDatabase
         var processedCount = 0
         db.beginTransaction()
         try {
+            data class ExistingRow(val id: Long, val cookie: String, val user: String, val pass: String)
+            val existingByKey = HashMap<String, ExistingRow>()
+            val c = db.rawQuery(
+                "SELECT $COLUMN_ID, $COLUMN_NAME, $COLUMN_REGION, $COLUMN_GROUP_NAME, $COLUMN_COOKIE, $COLUMN_LOGIN_USERNAME, $COLUMN_LOGIN_PASSWORD FROM $TABLE_ACCOUNTS",
+                null
+            )
+            if (c.moveToFirst()) {
+                do {
+                    val eId = c.getLong(0)
+                    val eName = c.getString(1) ?: ""
+                    val eReg = c.getString(2) ?: "VN"
+                    val eGrp = (c.getString(3) ?: "").trim().ifEmpty { AccountGroups.DEFAULT_GROUP }
+                    val eCookie = c.getString(4) ?: ""
+                    val eUser = c.getString(5) ?: ""
+                    val ePass = c.getString(6) ?: ""
+                    existingByKey["$eName|$eReg|$eGrp"] = ExistingRow(eId, eCookie, eUser, ePass)
+                } while (c.moveToNext())
+            }
+            c.close()
+
             for (account in accounts) {
                 val targetGroup = account.groupName.trim().ifEmpty { AccountGroups.DEFAULT_GROUP }
-                val cursor = db.rawQuery(
-                    "SELECT $COLUMN_ID, $COLUMN_COOKIE, $COLUMN_LOGIN_USERNAME, $COLUMN_LOGIN_PASSWORD FROM $TABLE_ACCOUNTS WHERE $COLUMN_NAME = ? AND $COLUMN_REGION = ? AND COALESCE(NULLIF(TRIM($COLUMN_GROUP_NAME), ''), ?) = ? LIMIT 1",
-                    arrayOf(account.name, account.region.name, AccountGroups.DEFAULT_GROUP, targetGroup)
-                )
-                var existingId: Long? = null
-                var existingCookie = ""
-                var existingUser = ""
-                var existingPass = ""
-                if (cursor.moveToFirst()) {
-                    existingId = cursor.getLong(0)
-                    existingCookie = cursor.getString(1) ?: ""
-                    existingUser = cursor.getString(2) ?: ""
-                    existingPass = cursor.getString(3) ?: ""
-                }
-                cursor.close()
+                val key = "${account.name}|${account.region.name}|$targetGroup"
+                val existing = existingByKey[key]
 
-                val resolvedCookie = account.cookieOrToken.ifBlank { existingCookie }
-                val resolvedUser = account.loginUsername.ifBlank { existingUser }
-                val resolvedPass = account.loginPassword.ifBlank { existingPass }
+                val resolvedCookie = account.cookieOrToken.ifBlank { existing?.cookie ?: "" }
+                val resolvedUser = account.loginUsername.ifBlank { existing?.user ?: "" }
+                val resolvedPass = account.loginPassword.ifBlank { existing?.pass ?: "" }
 
                 val values = ContentValues().apply {
                     put(COLUMN_NAME, account.name)
@@ -267,10 +275,14 @@ class AccountDatabaseHelper(context: Context) :
                     }
                 }
 
-                if (existingId != null) {
-                    db.update(TABLE_ACCOUNTS, values, "$COLUMN_ID = ?", arrayOf(existingId.toString()))
+                if (existing != null) {
+                    db.update(TABLE_ACCOUNTS, values, "$COLUMN_ID = ?", arrayOf(existing.id.toString()))
+                    existingByKey[key] = ExistingRow(existing.id, resolvedCookie, resolvedUser, resolvedPass)
                 } else {
-                    db.insert(TABLE_ACCOUNTS, null, values)
+                    val insertedId = db.insert(TABLE_ACCOUNTS, null, values)
+                    if (insertedId > 0) {
+                        existingByKey[key] = ExistingRow(insertedId, resolvedCookie, resolvedUser, resolvedPass)
+                    }
                 }
                 processedCount++
             }
@@ -495,24 +507,29 @@ class AccountDatabaseHelper(context: Context) :
         val db = writableDatabase
         var saved = 0
         db.beginTransaction()
+        val stmt = db.compileStatement(
+            "INSERT OR REPLACE INTO $TABLE_DAILY_REPORTS (" +
+                "$COLUMN_R_ACCOUNT_ID, $COLUMN_R_DATE, $COLUMN_R_COMMISSION, $COLUMN_R_CLICKS, $COLUMN_R_ORDERS, $COLUMN_R_ITEMS_SOLD" +
+                ") VALUES (?, ?, ?, ?, ?, ?)"
+        )
         try {
             for (r in reports) {
                 if (r.reportDate.isBlank()) continue
-                val values = ContentValues().apply {
-                    put(COLUMN_R_ACCOUNT_ID, r.accountId)
-                    put(COLUMN_R_DATE, r.reportDate)
-                    put(COLUMN_R_COMMISSION, r.totalCommission)
-                    put(COLUMN_R_CLICKS, r.clickCount)
-                    put(COLUMN_R_ORDERS, r.orderCount)
-                    put(COLUMN_R_ITEMS_SOLD, r.itemsSold)
-                }
-                db.insertWithOnConflict(TABLE_DAILY_REPORTS, null, values, SQLiteDatabase.CONFLICT_REPLACE)
+                stmt.clearBindings()
+                stmt.bindLong(1, r.accountId)
+                stmt.bindString(2, r.reportDate)
+                stmt.bindLong(3, r.totalCommission)
+                stmt.bindLong(4, r.clickCount.toLong())
+                stmt.bindLong(5, r.orderCount.toLong())
+                stmt.bindLong(6, r.itemsSold.toLong())
+                stmt.executeInsert()
                 saved++
             }
             db.setTransactionSuccessful()
         } catch (e: Exception) {
             e.printStackTrace()
         } finally {
+            stmt.close()
             db.endTransaction()
         }
         return saved

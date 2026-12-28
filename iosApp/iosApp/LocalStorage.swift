@@ -86,12 +86,19 @@ actor LocalStorage {
     }
 
     func insertAccountsBatch(_ accounts: [ShopeeAccount]) -> Int {
+        guard !accounts.isEmpty else { return 0 }
+        var keyToIndex: [String: Int] = [:]
+        keyToIndex.reserveCapacity(store.accounts.count + accounts.count)
+        for (idx, acc) in store.accounts.enumerated() {
+            let k = "\(acc.name)|\(acc.region.rawValue)|\(normalizedGroup(acc.groupName))"
+            keyToIndex[k] = idx
+        }
+
         var processed = 0
         for account in accounts {
             let targetGroup = normalizedGroup(account.groupName)
-            if let existingIndex = store.accounts.firstIndex(where: {
-                $0.name == account.name && $0.region == account.region && normalizedGroup($0.groupName) == targetGroup
-            }) {
+            let k = "\(account.name)|\(account.region.rawValue)|\(targetGroup)"
+            if let existingIndex = keyToIndex[k] {
                 let existing = store.accounts[existingIndex]
                 var updated = account
                 updated.id = existing.id
@@ -115,12 +122,79 @@ actor LocalStorage {
                 var inserted = account
                 inserted.id = newId
                 inserted.groupName = targetGroup
+                keyToIndex[k] = store.accounts.count
                 store.accounts.append(inserted)
             }
             processed += 1
         }
         persist()
         return processed
+    }
+
+    /// Single-pass atomic backup restore: merges accounts + non-zero reports and persists ONCE.
+    func restoreFullBackup(
+        accounts: [ShopeeAccount],
+        rawReports: [(accountKey: String, reportDate: String, commission: Int64, clicks: Int, orders: Int, itemsSold: Int)]
+    ) -> (accountsCount: Int, reportsCount: Int) {
+        var keyToIndex: [String: Int] = [:]
+        keyToIndex.reserveCapacity(store.accounts.count + accounts.count)
+        for (idx, acc) in store.accounts.enumerated() {
+            let k = "\(acc.name)|\(acc.region.rawValue)|\(normalizedGroup(acc.groupName))"
+            keyToIndex[k] = idx
+        }
+
+        var accProcessed = 0
+        for account in accounts {
+            let targetGroup = normalizedGroup(account.groupName)
+            let k = "\(account.name)|\(account.region.rawValue)|\(targetGroup)"
+            if let existingIndex = keyToIndex[k] {
+                let existing = store.accounts[existingIndex]
+                var updated = account
+                updated.id = existing.id
+                updated.groupName = targetGroup
+                if updated.cookieOrToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    updated.cookieOrToken = existing.cookieOrToken
+                }
+                if updated.loginUsername.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    updated.loginUsername = existing.loginUsername
+                }
+                if updated.loginPassword.isEmpty {
+                    updated.loginPassword = existing.loginPassword
+                }
+                if updated.videoCount == nil {
+                    updated.videoCount = existing.videoCount
+                }
+                store.accounts[existingIndex] = updated
+            } else {
+                let newId = store.nextAccountId
+                store.nextAccountId += 1
+                var inserted = account
+                inserted.id = newId
+                inserted.groupName = targetGroup
+                keyToIndex[k] = store.accounts.count
+                store.accounts.append(inserted)
+            }
+            accProcessed += 1
+        }
+
+        var repSaved = 0
+        for r in rawReports {
+            guard !r.reportDate.isEmpty, let idx = keyToIndex[r.accountKey] else { continue }
+            let accId = store.accounts[idx].id
+            let key = reportKey(accountId: accId, reportDate: r.reportDate)
+            store.dailyReports[key] = DailyReportRecord(
+                accountId: accId,
+                reportDate: r.reportDate,
+                totalCommission: r.commission,
+                clickCount: r.clicks,
+                orderCount: r.orders,
+                itemsSold: r.itemsSold
+            )
+            repSaved += 1
+        }
+
+        persist()
+        return (accProcessed, repSaved)
     }
 
     func updateAccount(_ account: ShopeeAccount) {
